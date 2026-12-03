@@ -4,7 +4,6 @@ import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
 import com.badlogic.gdx.graphics.g3d.Environment
-import com.badlogic.gdx.graphics.g3d.Model
 import com.badlogic.gdx.graphics.g3d.ModelBatch
 import com.badlogic.gdx.graphics.g3d.ModelInstance
 import com.badlogic.gdx.graphics.g3d.attributes.BlendingAttribute
@@ -14,96 +13,59 @@ import com.badlogic.gdx.graphics.g3d.attributes.TextureAttribute
 import com.badlogic.gdx.graphics.g3d.environment.DirectionalLight
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import com.badlogic.gdx.math.MathUtils
-import com.badlogic.gdx.math.Vector2
 import com.badlogic.gdx.math.Vector3
 import com.badlogic.gdx.utils.Disposable
-import com.factorysim.endfield.core.*
-import com.factorysim.endfield.logistics.*
-import com.factorysim.endfield.machines.*
-import com.factorysim.endfield.world.*
+import com.factorysim.endfield.core.BottleneckStatus
+import com.factorysim.endfield.core.Direction
+import com.factorysim.endfield.core.MachineCategory
+import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.core.MaterialId
+import com.factorysim.endfield.core.UiThemeState
+import com.factorysim.endfield.logistics.LogisticsNode
+import com.factorysim.endfield.machines.MachineEntity
+import com.factorysim.endfield.world.GridCoord
+import kotlin.math.min
 
-class GhostPreview(
-    val type: MachineType,
-    val coord: GridCoord,
-    val facingQuarterTurns: Int,
-    val valid: Boolean
-)
-
-private object RenderBindings {
-    fun machineType(m: MachineEntity): MachineType = m.type
-    fun machineCoord(m: MachineEntity): GridCoord = m.coord
-    fun machineFacing(m: MachineEntity): Any? = m.facing
-    fun machineStatus(m: MachineEntity): Any? = m.metrics.status
-    fun nodeType(n: LogisticsNode): MachineType = n.type
-    fun nodeCoord(n: LogisticsNode): GridCoord = n.coord
-    fun nodeFacing(n: LogisticsNode): Any? = n.facing
-    fun nodeItems(n: LogisticsNode): Iterable<ConveyorItem> = n.itemsOnBelt
-    fun itemMaterial(i: ConveyorItem): MaterialId = i.material
-    fun itemProgress(i: ConveyorItem): Float = i.progress
-    fun coordX(c: GridCoord): Int = c.x
-    fun coordZ(c: GridCoord): Int = c.z
-}
-
-private object FacingMath {
-    private fun quarter(q: Int, out: Vector2): Vector2 {
-        return when (((q % 4) + 4) % 4) {
-            0 -> out.set(1f, 0f)
-            1 -> out.set(0f, 1f)
-            2 -> out.set(-1f, 0f)
-            else -> out.set(0f, -1f)
-        }
-    }
-
-    fun direction(facing: Any?, out: Vector2): Vector2 {
-        if (facing == null) return out.set(1f, 0f)
-        if (facing is Number) return quarter(facing.toInt(), out)
-        val name = facing.toString().uppercase()
-        return when {
-            name.contains("NORTH") || name == "UP" -> out.set(0f, -1f)
-            name.contains("SOUTH") || name == "DOWN" -> out.set(0f, 1f)
-            name.contains("EAST") || name == "RIGHT" -> out.set(1f, 0f)
-            name.contains("WEST") || name == "LEFT" -> out.set(-1f, 0f)
-            facing is Enum<*> -> quarter(facing.ordinal, out)
-            else -> out.set(1f, 0f)
-        }
-    }
-
-    fun yawDegrees(dir: Vector2): Float {
-        return MathUtils.atan2(-dir.y, dir.x) * MathUtils.radiansToDegrees
-    }
-}
+class GhostPreview(val type: MachineType, val coord: GridCoord, val facing: Direction, val valid: Boolean)
 
 class FactoryWorldRenderer(private val cameraController: IsometricCameraController) : Disposable {
 
     companion object {
-        private const val ITEM_Y = 0.3f
-        private const val ITEM_TRAVEL = 0.92f
+        private const val ITEM_Y = 0.27f
+        private const val TUNNEL_RANGE = 4
+        private const val DEFAULT_GRID = 32
     }
+
+    private class AnimClock(var time: Float)
 
     val modelFactory: ProceduralModelFactory = ProceduralModelFactory()
 
     var selectedTile: GridCoord? = null
     var ghost: GhostPreview? = null
+    var dragGhostPath: List<Pair<GridCoord, Direction>> = emptyList()
     var powerCoverageTiles: Collection<GridCoord> = emptyList()
 
     private var time = 0f
     private val modelBatch = ModelBatch()
     private val shapeRenderer = ShapeRenderer()
-    private val environment = Environment()
-    private val dir = Vector2()
-
-    private val floorInstance = ModelInstance(modelFactory.floorModel)
-    private val machineInstances = HashMap<MachineType, ModelInstance>()
-    private val ghostInstances = HashMap<Pair<MachineType, Boolean>, ModelInstance>()
-    private val itemModels = HashMap<MaterialId, Model>()
-    private val itemInstances = HashMap<Model, ModelInstance>()
-    private val haloInstances = HashMap<StatusHalo, ModelInstance>()
-
-    init {
-        environment.set(ColorAttribute(ColorAttribute.AmbientLight, 0.42f, 0.45f, 0.52f, 1f))
-        environment.add(DirectionalLight().set(1f, 0.96f, 0.86f, -0.55f, -1f, -0.35f))
-        environment.add(DirectionalLight().set(0.28f, 0.34f, 0.46f, 0.6f, -0.35f, 0.7f))
+    private val ambient = ColorAttribute(ColorAttribute.AmbientLight, 0.55f, 0.52f, 0.48f, 1f)
+    private val sun = DirectionalLight().set(0.62f, 0.56f, 0.46f, -0.55f, -1f, -0.35f)
+    private val fill = DirectionalLight().set(0.18f, 0.22f, 0.3f, 0.6f, -0.35f, 0.7f)
+    private val environment = Environment().apply {
+        set(ambient)
+        add(sun)
+        add(fill)
     }
+
+    private var floorInstance: ModelInstance? = null
+    private var floorWidth = 0
+    private var floorDepth = 0
+    private val machineInstances = HashMap<MachineType, ModelInstance>()
+    private var tunnelExitInstance: ModelInstance? = null
+    private val ghostInstances = HashMap<Pair<MachineType, Boolean>, ModelInstance>()
+    private val itemInstances = HashMap<MaterialId, ModelInstance>()
+    private val haloInstances = HashMap<StatusHalo, ModelInstance>()
+    private val clocks = HashMap<MachineEntity, AnimClock>()
 
     fun resize(width: Int, height: Int) {
         cameraController.resize(width, height)
@@ -112,121 +74,179 @@ class FactoryWorldRenderer(private val cameraController: IsometricCameraControll
     fun render(delta: Float, machines: Collection<MachineEntity>, logisticsNodes: Collection<LogisticsNode>) {
         time += delta
         cameraController.update(delta)
-        val camera = cameraController.camera
+        applyTheme()
 
         Gdx.gl.glViewport(0, 0, Gdx.graphics.backBufferWidth, Gdx.graphics.backBufferHeight)
-        Gdx.gl.glClearColor(0.035f, 0.04f, 0.055f, 1f)
+        Gdx.gl.glDepthMask(true)
         val coverage = if (Gdx.graphics.bufferFormat.coverageSampling) GL20.GL_COVERAGE_BUFFER_BIT_NV else 0
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT or GL20.GL_DEPTH_BUFFER_BIT or coverage)
 
-        modelBatch.begin(camera)
-        modelBatch.render(floorInstance, environment)
-        for (machine in machines) {
-            renderMachine(machine)
-        }
+        modelBatch.begin(cameraController.camera)
+        modelBatch.render(floor(), environment)
+        for (machine in machines) renderMachine(machine, delta)
+        if (clocks.size > machines.size) clocks.keys.retainAll(machines.toHashSet())
         for (node in logisticsNodes) {
-            renderLogisticsNode(node)
-            renderNodeItems(node)
+            val x = node.coord.x + 0.5f
+            val z = node.coord.z + 0.5f
+            if (!visible(x, z)) continue
+            renderNode(node, x, z)
+            renderItems(node, x, z)
         }
         renderGhost()
+        renderDragPath()
         modelBatch.end()
 
         renderOverlays()
     }
 
-    private fun renderMachine(machine: MachineEntity) {
-        val type = RenderBindings.machineType(machine)
-        val coord = RenderBindings.machineCoord(machine)
-        val cx = RenderBindings.coordX(coord) + 0.5f
-        val cz = RenderBindings.coordZ(coord) + 0.5f
+    private fun applyTheme() {
+        if (UiThemeState.isDarkTheme) {
+            Gdx.gl.glClearColor(0.075f, 0.07f, 0.08f, 1f)
+            ambient.color.set(0.34f, 0.35f, 0.42f, 1f)
+            sun.color.set(0.5f, 0.44f, 0.38f, 1f)
+            fill.color.set(0.18f, 0.24f, 0.38f, 1f)
+        } else {
+            Gdx.gl.glClearColor(0.87f, 0.84f, 0.78f, 1f)
+            ambient.color.set(0.55f, 0.52f, 0.48f, 1f)
+            sun.color.set(0.62f, 0.56f, 0.46f, 1f)
+            fill.color.set(0.18f, 0.22f, 0.3f, 1f)
+        }
+    }
 
-        FacingMath.direction(RenderBindings.machineFacing(machine), dir)
-        val yaw = FacingMath.yawDegrees(dir)
+    private fun floor(): ModelInstance {
+        val width = cameraController.grid?.width ?: DEFAULT_GRID
+        val depth = cameraController.grid?.height ?: DEFAULT_GRID
+        val current = floorInstance
+        if (current != null && width == floorWidth && depth == floorDepth) return current
+        floorWidth = width
+        floorDepth = depth
+        return ModelInstance(modelFactory.getFloorModel(width, depth)).also { floorInstance = it }
+    }
 
-        val instance = machineInstances.getOrPut(type) { ModelInstance(modelFactory.getMachineModel(type)) }
-        instance.transform.idt().translate(cx, 0f, cz).rotate(Vector3.Y, yaw)
+    private fun visible(x: Float, z: Float): Boolean =
+        cameraController.camera.frustum.sphereInFrustum(x, 0.6f, z, 1.2f)
+
+    private fun yawOf(direction: Direction): Float = when (direction) {
+        Direction.EAST -> 0f
+        Direction.NORTH -> 90f
+        Direction.WEST -> 180f
+        Direction.SOUTH -> -90f
+    }
+
+    private fun instanceOf(type: MachineType): ModelInstance =
+        machineInstances.getOrPut(type) { ModelInstance(modelFactory.getMachineModel(type)) }
+
+    private fun place(instance: ModelInstance, x: Float, z: Float, facing: Direction) {
+        instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, yawOf(facing))
+    }
+
+    private fun renderMachine(machine: MachineEntity, delta: Float) {
+        val x = machine.coord.x + 0.5f
+        val z = machine.coord.z + 0.5f
+        val status = machine.metrics.status
+        val working = status != BottleneckStatus.NO_POWER_GRAY &&
+            (machine.isCrafting || machine.type.category == MachineCategory.UTILITY)
+        val clock = clocks.getOrPut(machine) { AnimClock((machine.coord.x * 7 + machine.coord.z * 13) * 0.1f) }
+        if (working) clock.time += delta
+        if (!visible(x, z)) return
+
+        val instance = instanceOf(machine.type)
+        modelFactory.animate(instance, clock.time)
+        place(instance, x, z, machine.facing)
         modelBatch.render(instance, environment)
 
-        val status = StatusHalo.fromAny(RenderBindings.machineStatus(machine))
-        val halo = haloInstances.getOrPut(status) { ModelInstance(modelFactory.getHaloModel(status)) }
-        val bob = MathUtils.sin(time * 2.2f + cx * 0.7f + cz * 0.9f) * 0.05f
-        val pulse = if (status == StatusHalo.NO_POWER_GRAY) 1f else 1f + 0.06f * MathUtils.sin(time * 4f + cx)
-        val hy = modelFactory.getMachineHeight(type) + 0.3f + bob
-        halo.transform.idt().translate(cx, hy, cz).scale(pulse, pulse, pulse)
+        val haloStatus = StatusHalo.from(status)
+        val halo = haloInstances.getOrPut(haloStatus) { ModelInstance(modelFactory.getHaloModel(haloStatus)) }
+        val bob = MathUtils.sin(time * 2.2f + x * 0.7f + z * 0.9f) * 0.04f
+        halo.transform.idt().translate(x, modelFactory.getMachineHeight(machine.type) + 0.28f + bob, z)
         modelBatch.render(halo, environment)
     }
 
-    private fun renderLogisticsNode(node: LogisticsNode) {
-        val type = RenderBindings.nodeType(node)
-        val coord = RenderBindings.nodeCoord(node)
-        val cx = RenderBindings.coordX(coord) + 0.5f
-        val cz = RenderBindings.coordZ(coord) + 0.5f
-
-        FacingMath.direction(RenderBindings.nodeFacing(node), dir)
-        val yaw = FacingMath.yawDegrees(dir)
-
-        val instance = machineInstances.getOrPut(type) { ModelInstance(modelFactory.getMachineModel(type)) }
-        instance.transform.idt().translate(cx, 0f, cz).rotate(Vector3.Y, yaw)
+    private fun renderNode(node: LogisticsNode, x: Float, z: Float) {
+        val instance = if (node.type == MachineType.UNDERGROUND_BELT && isTunnelExit(node)) {
+            tunnelExitInstance
+                ?: ModelInstance(modelFactory.getUndergroundExitModel()).also { tunnelExitInstance = it }
+        } else {
+            instanceOf(node.type)
+        }
+        modelFactory.animate(instance, time)
+        place(instance, x, z, node.facing)
         modelBatch.render(instance, environment)
     }
 
-    private fun renderNodeItems(node: LogisticsNode) {
-        val coord = RenderBindings.nodeCoord(node)
-        val cx = RenderBindings.coordX(coord) + 0.5f
-        val cz = RenderBindings.coordZ(coord) + 0.5f
-        FacingMath.direction(RenderBindings.nodeFacing(node), dir)
-        val dx = dir.x
-        val dz = dir.y
-        val yaw = FacingMath.yawDegrees(dir)
+    /** An underground belt with no partner ahead but one behind is drawn as the exit. */
+    private fun isTunnelExit(node: LogisticsNode): Boolean =
+        !hasTunnelPartner(node, node.facing) && hasTunnelPartner(node, node.facing.opposite())
 
-        for (item in RenderBindings.nodeItems(node)) {
-            val material = RenderBindings.itemMaterial(item)
-            val progress = MathUtils.clamp(RenderBindings.itemProgress(item), 0f, 1f)
-            val model = itemModels.getOrPut(material) { modelFactory.getItemModel(material) }
-            val instance = itemInstances.getOrPut(model) { ModelInstance(model) }
-            val along = (progress - 0.5f) * ITEM_TRAVEL
+    private fun hasTunnelPartner(node: LogisticsNode, search: Direction): Boolean {
+        val grid = cameraController.grid ?: return false
+        var coord = node.coord
+        repeat(TUNNEL_RANGE) {
+            coord = coord.step(search)
+            val other = grid.getCell(coord)?.logistics
+            if (other != null && other.type == MachineType.UNDERGROUND_BELT && other.facing == node.facing) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun renderItems(node: LogisticsNode, x: Float, z: Float) {
+        for (item in node.itemsOnBelt) {
+            var progress = item.progress.coerceIn(0f, 1f)
+            // A splitter only picks the branch on release, so its items wait at the hub.
+            if (node.type == MachineType.SPLITTER) progress = min(progress, 0.5f)
+            val travel = if (progress < 0.5f) item.entryDirection else node.facing
+            val offset = progress - 0.5f
+            val instance = itemInstances.getOrPut(item.material) {
+                ModelInstance(modelFactory.getItemModel(item.material))
+            }
             instance.transform.idt()
-                .translate(cx + dx * along, ITEM_Y, cz + dz * along)
-                .rotate(Vector3.Y, yaw)
+                .translate(x + travel.dx * offset, ITEM_Y, z + travel.dz * offset)
+                .rotate(Vector3.Y, yawOf(travel))
             modelBatch.render(instance, environment)
         }
     }
 
-    private fun ghostInstance(type: MachineType, valid: Boolean): ModelInstance {
-        return ghostInstances.getOrPut(Pair(type, valid)) {
+    private fun ghostInstance(type: MachineType, valid: Boolean): ModelInstance =
+        ghostInstances.getOrPut(Pair(type, valid)) {
             val instance = ModelInstance(modelFactory.getMachineModel(type))
-            val tint = if (valid) Color(0.2f, 1f, 0.9f, 1f) else Color(1f, 0.25f, 0.2f, 1f)
-            for (m in instance.materials) {
-                m.remove(TextureAttribute.Diffuse)
-                m.set(ColorAttribute.createDiffuse(tint))
-                m.set(ColorAttribute.createEmissive(tint.r * 0.6f, tint.g * 0.6f, tint.b * 0.6f, 1f))
-                m.set(BlendingAttribute(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA, 0.4f))
-                m.set(DepthTestAttribute(GL20.GL_LEQUAL, false))
+            val tint = if (valid) Color(0.15f, 0.85f, 0.75f, 1f) else Color(1f, 0.25f, 0.18f, 1f)
+            for (material in instance.materials) {
+                material.remove(TextureAttribute.Diffuse)
+                material.set(ColorAttribute.createDiffuse(tint))
+                material.set(ColorAttribute.createEmissive(tint.r * 0.45f, tint.g * 0.45f, tint.b * 0.45f, 1f))
+                material.set(BlendingAttribute(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA, 0.5f))
+                material.set(DepthTestAttribute(GL20.GL_LEQUAL, false))
             }
             instance
         }
-    }
 
-    private fun renderGhost() {
-        val g = ghost ?: return
-        val instance = ghostInstance(g.type, g.valid)
-        val opacity = 0.34f + 0.14f * MathUtils.sin(time * 5f)
-        for (m in instance.materials) {
-            m.get(BlendingAttribute::class.java, BlendingAttribute.Type)?.opacity = opacity
+    private fun renderTranslucent(type: MachineType, valid: Boolean, coord: GridCoord, facing: Direction) {
+        val instance = ghostInstance(type, valid)
+        val opacity = 0.48f + 0.14f * MathUtils.sin(time * 5f)
+        for (material in instance.materials) {
+            (material.get(BlendingAttribute.Type) as? BlendingAttribute)?.opacity = opacity
         }
-        val cx = RenderBindings.coordX(g.coord) + 0.5f
-        val cz = RenderBindings.coordZ(g.coord) + 0.5f
-        val yaw = -90f * g.facingQuarterTurns
-        instance.transform.idt().translate(cx, 0f, cz).rotate(Vector3.Y, yaw)
+        modelFactory.animate(instance, time)
+        place(instance, coord.x + 0.5f, coord.z + 0.5f, facing)
         modelBatch.render(instance, environment)
     }
 
-    private fun frame(x: Float, z: Float, w: Float, d: Float, t: Float) {
-        shapeRenderer.rect(x, z, w, t)
-        shapeRenderer.rect(x, z + d - t, w, t)
-        shapeRenderer.rect(x, z + t, t, d - 2f * t)
-        shapeRenderer.rect(x + w - t, z + t, t, d - 2f * t)
+    private fun renderGhost() {
+        val preview = ghost ?: return
+        renderTranslucent(preview.type, preview.valid, preview.coord, preview.facing)
     }
+
+    /** The drag preview uses the express belt when the current ghost is one, otherwise the normal belt. */
+    private fun renderDragPath() {
+        val type = if (ghost?.type == MachineType.FAST_CONVEYOR) MachineType.FAST_CONVEYOR else MachineType.CONVEYOR
+        for ((coord, facing) in dragGhostPath) {
+            renderTranslucent(type, isFree(coord), coord, facing)
+        }
+    }
+
+    private fun isFree(coord: GridCoord): Boolean = cameraController.grid?.canPlace(coord) ?: true
 
     private fun beginFloorLayer(height: Float) {
         shapeRenderer.identity()
@@ -235,66 +255,85 @@ class FactoryWorldRenderer(private val cameraController: IsometricCameraControll
         shapeRenderer.begin(ShapeRenderer.ShapeType.Filled)
     }
 
+    private fun frame(x: Float, z: Float, size: Float, thickness: Float) {
+        shapeRenderer.rect(x, z, size, thickness)
+        shapeRenderer.rect(x, z + size - thickness, size, thickness)
+        shapeRenderer.rect(x, z + thickness, thickness, size - 2f * thickness)
+        shapeRenderer.rect(x + size - thickness, z + thickness, thickness, size - 2f * thickness)
+    }
+
+    private fun arrow(coord: GridCoord, facing: Direction) {
+        val cx = coord.x + 0.5f
+        val cz = coord.z + 0.5f
+        val fx = facing.dx.toFloat()
+        val fz = facing.dz.toFloat()
+        shapeRenderer.triangle(
+            cx + fx * 0.3f, cz + fz * 0.3f,
+            cx - fx * 0.1f - fz * 0.2f, cz - fz * 0.1f + fx * 0.2f,
+            cx - fx * 0.1f + fz * 0.2f, cz - fz * 0.1f - fx * 0.2f
+        )
+    }
+
     private fun renderOverlays() {
-        val hasCoverage = powerCoverageTiles.isNotEmpty()
-        val g = ghost
+        val preview = ghost
         val cursor = selectedTile
-        if (!hasCoverage && g == null && cursor == null) return
+        if (powerCoverageTiles.isEmpty() && preview == null && cursor == null && dragGhostPath.isEmpty()) return
 
         Gdx.gl.glEnable(GL20.GL_BLEND)
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST)
-        shapeRenderer.setProjectionMatrix(cameraController.camera.combined)
+        Gdx.gl.glDepthFunc(GL20.GL_LEQUAL)
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE)
+        shapeRenderer.projectionMatrix = cameraController.camera.combined
 
-        if (hasCoverage) {
-            beginFloorLayer(0.02f)
+        if (powerCoverageTiles.isNotEmpty()) {
+            beginFloorLayer(0.025f)
             for (tile in powerCoverageTiles) {
-                val x = RenderBindings.coordX(tile).toFloat()
-                val z = RenderBindings.coordZ(tile).toFloat()
-                shapeRenderer.setColor(0.15f, 0.75f, 1f, 0.15f)
-                shapeRenderer.rect(x, z, 1f, 1f)
-                shapeRenderer.setColor(0.35f, 0.9f, 1f, 0.4f)
-                frame(x, z, 1f, 1f, 0.025f)
+                shapeRenderer.setColor(0.1f, 0.65f, 0.95f, 0.18f)
+                shapeRenderer.rect(tile.x.toFloat(), tile.z.toFloat(), 1f, 1f)
+                shapeRenderer.setColor(0.05f, 0.5f, 0.85f, 0.55f)
+                frame(tile.x.toFloat(), tile.z.toFloat(), 1f, 0.025f)
             }
             shapeRenderer.end()
         }
 
-        if (g != null) {
-            beginFloorLayer(0.03f)
-            val x = RenderBindings.coordX(g.coord).toFloat()
-            val z = RenderBindings.coordZ(g.coord).toFloat()
-            if (g.valid) {
-                shapeRenderer.setColor(0.2f, 1f, 0.6f, 0.3f)
-            } else {
-                shapeRenderer.setColor(1f, 0.2f, 0.2f, 0.35f)
+        if (preview != null || dragGhostPath.isNotEmpty()) {
+            beginFloorLayer(0.04f)
+            if (preview != null) {
+                tileColor(preview.valid)
+                shapeRenderer.rect(preview.coord.x.toFloat(), preview.coord.z.toFloat(), 1f, 1f)
             }
-            shapeRenderer.rect(x, z, 1f, 1f)
+            for ((coord, _) in dragGhostPath) {
+                tileColor(isFree(coord))
+                shapeRenderer.rect(coord.x.toFloat(), coord.z.toFloat(), 1f, 1f)
+            }
+            shapeRenderer.end()
+
+            beginFloorLayer(0.18f)
+            shapeRenderer.setColor(1f, 1f, 1f, 0.9f)
+            if (preview != null) arrow(preview.coord, preview.facing)
+            for ((coord, facing) in dragGhostPath) arrow(coord, facing)
             shapeRenderer.end()
         }
 
         if (cursor != null) {
-            beginFloorLayer(0.05f)
-            val x = RenderBindings.coordX(cursor).toFloat()
-            val z = RenderBindings.coordZ(cursor).toFloat()
-            val pulse = 0.65f + 0.35f * MathUtils.sin(time * 6f)
-            shapeRenderer.setColor(1f, 0.9f, 0.2f, pulse)
-            frame(x, z, 1f, 1f, 0.07f)
-            shapeRenderer.setColor(1f, 1f, 1f, pulse)
-            val b = 0.28f
-            val t = 0.1f
-            shapeRenderer.rect(x - 0.03f, z - 0.03f, b, t)
-            shapeRenderer.rect(x - 0.03f, z - 0.03f, t, b)
-            shapeRenderer.rect(x + 1.03f - b, z - 0.03f, b, t)
-            shapeRenderer.rect(x + 1.03f - t, z - 0.03f, t, b)
-            shapeRenderer.rect(x - 0.03f, z + 1.03f - t, b, t)
-            shapeRenderer.rect(x - 0.03f, z + 1.03f - b, t, b)
-            shapeRenderer.rect(x + 1.03f - b, z + 1.03f - t, b, t)
-            shapeRenderer.rect(x + 1.03f - t, z + 1.03f - b, t, b)
+            beginFloorLayer(0.06f)
+            val pulse = 0.7f + 0.3f * MathUtils.sin(time * 6f)
+            shapeRenderer.setColor(1f, 0.55f, 0.05f, pulse)
+            frame(cursor.x - 0.03f, cursor.z - 0.03f, 1.06f, 0.08f)
             shapeRenderer.end()
         }
 
         Gdx.gl.glDisable(GL20.GL_BLEND)
         Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
+    }
+
+    private fun tileColor(valid: Boolean) {
+        if (valid) {
+            shapeRenderer.setColor(0.1f, 0.8f, 0.45f, 0.35f)
+        } else {
+            shapeRenderer.setColor(0.95f, 0.2f, 0.15f, 0.4f)
+        }
     }
 
     override fun dispose() {
@@ -303,8 +342,8 @@ class FactoryWorldRenderer(private val cameraController: IsometricCameraControll
         machineInstances.clear()
         ghostInstances.clear()
         itemInstances.clear()
-        itemModels.clear()
         haloInstances.clear()
+        clocks.clear()
         modelFactory.dispose()
     }
 }
