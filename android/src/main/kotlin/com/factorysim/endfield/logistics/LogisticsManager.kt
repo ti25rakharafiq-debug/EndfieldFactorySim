@@ -1,238 +1,274 @@
 package com.factorysim.endfield.logistics
 
-import com.factorysim.endfield.core.*
+import com.factorysim.endfield.core.BottleneckStatus
+import com.factorysim.endfield.core.CheatFlags
+import com.factorysim.endfield.core.Direction
+import com.factorysim.endfield.core.IndustrialMath
+import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.core.MaterialId
+import com.factorysim.endfield.machines.MachineEntity
 import com.factorysim.endfield.world.FactoryGrid
 import com.factorysim.endfield.world.GridCoord
-import com.factorysim.endfield.machines.MachineEntity
-import kotlin.math.max
+import kotlin.math.ceil
 import kotlin.math.min
 
 class LogisticsManager(private val grid: FactoryGrid) {
-    private val nodes = LinkedHashMap<GridCoord, LogisticsNode>()
-    private val machines = HashMap<GridCoord, MachineEntity>()
-    private val outputTimestamps = ArrayDeque<Float>()
-    private val rawMaterials = listOf(MaterialId.RAW_ORE, MaterialId.RAW_SILICON, MaterialId.RAW_POLYMER)
-    private var nextItemId: Long = 1L
-    private var simTimeSec: Float = 0f
 
-    var totalItemsStored: Long = 0L
-        private set
+    /**
+     * Hand-off into a production machine. Return true when the machine consumed the item.
+     * The machine layer must assign this; until then items wait in front of the machine.
+     */
+    var machineInput: (MachineEntity, MaterialId) -> Boolean = { _, _ -> false }
 
-    fun syncFromGrid() {
-        nodes.clear()
-        for (node in grid.getAllLogistics()) {
-            nodes[node.coord] = node
+    private val nodes = ArrayList<LogisticsNode>()
+    private val index = HashMap<Long, LogisticsNode>()
+    private val deliveryTimes = ArrayDeque<Float>()
+    private var clockSec = 0f
+
+    private val rawMaterials = MaterialId.values().filter { it.tier == 1 }
+
+    fun update(nodeList: List<LogisticsNode>, dt: Float) {
+        if (nodeList !== nodes) {
+            nodes.clear()
+            nodes.addAll(nodeList)
         }
-        machines.clear()
-        for (machine in grid.getAllMachines()) {
-            machines[machine.coord] = machine
+        tick(dt)
+    }
+
+    /** Advances the nodes last passed to update(). CheatFlags.simSpeedMultiplier is applied here. */
+    fun tick(dt: Float) {
+        rebuildIndex()
+        val scaled = (dt * CheatFlags.simSpeedMultiplier).coerceIn(0f, MAX_FRAME_SEC)
+        if (scaled <= 0f) return
+        val steps = ceil(scaled / MAX_STEP_SEC).toInt().coerceAtLeast(1)
+        val step = scaled / steps
+        repeat(steps) { simulate(step) }
+    }
+
+    fun clearJammedBelts() {
+        nodes.forEach { node ->
+            if (node.isJammed) {
+                node.itemsOnBelt.clear()
+                node.isJammed = false
+                node.blockedSec = 0f
+            }
         }
     }
 
     fun getOutputRatePerMinute(): Float {
-        pruneOutputWindow()
-        if (outputTimestamps.isEmpty()) return 0f
-        val span = max(1f, min(simTimeSec, RATE_WINDOW_SEC))
-        return outputTimestamps.size * 60f / span
+        val span = min(clockSec, RATE_WINDOW_SEC).coerceAtLeast(MIN_RATE_SPAN_SEC)
+        return deliveryTimes.size * 60f / span
     }
 
-    fun update(nodeList: List<LogisticsNode>, dt: Float) = tick(dt)
+    private fun key(x: Int, z: Int): Long = (x.toLong() shl 32) or (z.toLong() and 0xffffffffL)
 
-    fun tick(dt: Float) {
-        if (dt <= 0f) return
-        syncFromGrid()
-        var remaining = min(dt, MAX_FRAME_SEC)
-        while (remaining > 0f) {
-            val step = min(remaining, MAX_STEP_SEC)
-            simulate(step)
-            remaining -= step
-        }
+    private fun key(coord: GridCoord): Long = key(coord.x, coord.z)
+
+    private fun nodeAt(from: LogisticsNode, direction: Direction, distance: Int = 1): LogisticsNode? =
+        index[key(from.coord.x + direction.dx * distance, from.coord.z + direction.dz * distance)]
+
+    private fun rebuildIndex() {
+        index.clear()
+        nodes.forEach { index[key(it.coord)] = it }
+        nodes.forEach { it.nextNode = nodeAt(it, it.facing) }
     }
 
-    fun clearJammedBelts() {
-        syncFromGrid()
-        for (node in nodes.values) {
-            if (node.isJammed) {
-                node.itemsOnBelt.clear()
-                node.isJammed = false
-                node.markFlowing()
-            }
-        }
-    }
+    private fun speedOf(type: MachineType): Float =
+        if (type == MachineType.FAST_CONVEYOR) FAST_SPEED else BELT_SPEED
 
     private fun simulate(dt: Float) {
-        simTimeSec += dt
-        pruneOutputWindow()
-        for (node in nodes.values) {
-            if (isBelt(node)) advanceItems(node, dt)
+        clockSec += dt
+        nodes.forEach { advance(it, dt) }
+        nodes.forEach { node ->
+            if (node.type == MachineType.STORAGE_IN) emit(node, dt)
+            else if (node.isBeltLike) discharge(node, dt)
         }
-        processHandoffs()
-        for (node in nodes.values) {
-            if (node.type == MachineType.STORAGE_IN) updateSource(node, dt)
-        }
+        recordDeliveries()
+        nodes.forEach { refreshMetrics(it, dt) }
     }
 
-    private fun isBelt(node: LogisticsNode): Boolean =
-        node.type == MachineType.CONVEYOR ||
-            node.type == MachineType.SPLITTER ||
-            node.type == MachineType.MERGER
-
-    private fun advanceItems(node: LogisticsNode, dt: Float) {
+    private fun advance(node: LogisticsNode, dt: Float) {
+        val speed = speedOf(node.type)
         var limit = 1f
-        for (item in node.itemsOnBelt) {
-            if (node.type != MachineType.SPLITTER) item.exitDirection = node.facing
-            val turning = item.exitDirection != item.entryDirection &&
-                item.exitDirection != item.entryDirection.opposite()
-            val speed = if (turning) BASE_SPEED * TURN_FACTOR else BASE_SPEED
-            node.metrics.transferTimeSec = IndustrialMath.calcMotionTransferTime(1, if (turning) 1 else 0, BASE_SPEED)
+        node.itemsOnBelt.forEach { item ->
             val target = min(item.progress + speed * dt, limit)
-            item.progress = max(item.progress, target)
+            if (target > item.progress) item.progress = target
             item.elapsedTransferSec += dt
-            limit = item.progress - LogisticsNode.MIN_SPACING
+            limit = (item.progress - LogisticsNode.ITEM_SPACING).coerceAtLeast(0f)
         }
     }
 
-    private fun processHandoffs() {
-        val ready = nodes.values.filter {
-            isBelt(it) && it.itemsOnBelt.isNotEmpty() && it.itemsOnBelt.first().progress >= 1f
+    private fun discharge(node: LogisticsNode, dt: Float) {
+        val head = node.itemsOnBelt.firstOrNull()
+        if (head == null || head.progress < 1f) {
+            node.blockedSec = 0f
+            node.isJammed = false
+            return
         }
-        for (node in nodes.values) {
-            if (isBelt(node) && node !in ready) {
-                node.isJammed = false
-                node.markFlowing()
-            }
-        }
-        val ordered = ready.sortedBy { mergerPriority(it) }
-        for (node in ordered) {
-            val moved = tryHandoff(node)
-            node.isJammed = !moved
-            if (moved) node.markFlowing() else node.markBlocked()
+        if (moveHead(node, head)) {
+            node.itemsOnBelt.removeAt(0)
+            node.itemsTransferredCount++
+            node.metrics.transferTimeSec = head.elapsedTransferSec
+            node.blockedSec = 0f
+            node.isJammed = false
+        } else {
+            node.blockedSec += dt
+            node.isJammed = node.blockedSec >= JAM_THRESHOLD_SEC
         }
     }
 
-    private fun mergerPriority(source: LogisticsNode): Int {
-        val item = source.itemsOnBelt.first()
-        val target = nodes[source.coord.step(item.exitDirection)] ?: return 0
-        if (target.type != MachineType.MERGER) return 0
-        return Math.floorMod(sideIndex(target, item.exitDirection.opposite()) - target.mergerIndex, 4)
-    }
-
-    private fun sideIndex(node: LogisticsNode, side: Direction): Int {
-        var current = node.facing
-        for (index in 0 until 4) {
-            if (current == side) return index
-            current = current.nextClockwise()
+    private fun moveHead(node: LogisticsNode, head: ConveyorItem): Boolean {
+        if (node.type == MachineType.UNDERGROUND_BELT) {
+            val exit = findTunnelExit(node)
+            if (exit != null) return handOver(head, exit, node.facing)
         }
-        return 0
-    }
-
-    private fun tryHandoff(node: LogisticsNode): Boolean {
-        val item = node.itemsOnBelt.first()
-        if (node.type != MachineType.SPLITTER) {
-            if (!deliver(node.coord, node.facing, item.material)) return false
-            completeTransfer(node)
-            return true
-        }
+        val machine = node.targetMachine
+        if (machine != null && machineInput(machine, head.material)) return true
         val outputs = node.getOutputDirections()
-        val start = Math.floorMod(node.splitterIndex, outputs.size)
         for (offset in outputs.indices) {
-            val index = (start + offset) % outputs.size
-            val direction = outputs[index]
-            if (direction == item.entryDirection.opposite()) continue
-            item.exitDirection = direction
-            if (deliver(node.coord, direction, item.material)) {
-                node.splitterIndex = (index + 1) % outputs.size
-                completeTransfer(node)
+            val slot = (node.outputCursor + offset) % outputs.size
+            val direction = outputs[slot]
+            val target = nodeAt(node, direction) ?: continue
+            head.exitDirection = direction
+            if (handOver(head, target, direction)) {
+                node.outputCursor = (slot + 1) % outputs.size
                 return true
             }
         }
         return false
     }
 
-    private fun completeTransfer(node: LogisticsNode) {
-        node.itemsOnBelt.removeAt(0)
-        node.itemsTransferredCount++
+    private fun findTunnelExit(entrance: LogisticsNode): LogisticsNode? {
+        for (distance in 1..TUNNEL_RANGE) {
+            val candidate = nodeAt(entrance, entrance.facing, distance) ?: continue
+            if (candidate.type == MachineType.UNDERGROUND_BELT && candidate.facing == entrance.facing) {
+                return candidate
+            }
+        }
+        return null
     }
 
-    private fun deliver(from: GridCoord, travel: Direction, material: MaterialId): Boolean {
-        val targetCoord = from.step(travel)
-        val target = nodes[targetCoord]
-        if (target == null) {
-            val machine = machines[targetCoord] ?: return false
-            return machine.tryAcceptInput(material)
-        }
-        if (target.type == MachineType.STORAGE_OUT) {
-            target.addStock(material, 1)
-            target.itemsTransferredCount++
-            totalItemsStored++
-            outputTimestamps.addLast(simTimeSec)
-            return true
-        }
-        if (!isBelt(target) || !target.canAcceptItem()) return false
-        if (travel == target.facing.opposite()) return false
-        val exit = if (target.type == MachineType.SPLITTER) {
-            val outputs = target.getOutputDirections()
-            outputs[Math.floorMod(target.splitterIndex, outputs.size)]
-        } else {
-            target.facing
-        }
-        target.itemsOnBelt.add(
-            ConveyorItem(
-                id = nextItemId++,
-                material = material,
-                entryDirection = travel,
-                exitDirection = exit
-            )
-        )
+    private fun handOver(item: ConveyorItem, target: LogisticsNode, travel: Direction): Boolean {
+        if (target.isBeltLike && target.facing == travel.opposite()) return false
+        if (!target.canAcceptItem()) return false
         if (target.type == MachineType.MERGER) {
-            target.mergerIndex = (sideIndex(target, travel.opposite()) + 1) % 4
+            if (target.lastMergeInput == travel && hasOtherWaitingInput(target, travel)) return false
+            target.lastMergeInput = travel
         }
+        target.accept(item, travel)
         return true
     }
 
-    private fun updateSource(node: LogisticsNode, dt: Float) {
-        if (CheatFlags.unlimitedStorage) {
-            for (material in rawMaterials) node.storageInventory[material] = UNLIMITED_STOCK
+    private fun hasOtherWaitingInput(merger: LogisticsNode, current: Direction): Boolean =
+        Direction.values().any { travel ->
+            if (travel == current || travel == merger.facing.opposite()) {
+                false
+            } else {
+                val feeder = nodeAt(merger, travel.opposite())
+                val head = feeder?.itemsOnBelt?.firstOrNull()
+                feeder != null && head != null && head.progress >= 1f &&
+                    travel in feeder.getOutputDirections()
+            }
         }
-        node.emitTimerSec = min(node.emitTimerSec + dt, EMIT_INTERVAL_SEC)
-        if (node.emitTimerSec < EMIT_INTERVAL_SEC) return
 
-        var cycleIndex = node.rawCycleIndex
-        var material = node.selectedSourceMaterial
-        if (node.multiOutputMode) {
-            val offset = rawMaterials.indices.firstOrNull {
-                (node.storageInventory[rawMaterials[(node.rawCycleIndex + it) % rawMaterials.size]] ?: 0) > 0
-            } ?: return
-            cycleIndex = (node.rawCycleIndex + offset) % rawMaterials.size
-            material = rawMaterials[cycleIndex]
-        }
-        val stock = node.storageInventory[material] ?: 0
-        if (stock <= 0) return
+    private fun emit(source: LogisticsNode, dt: Float) {
+        val interval = IndustrialMath.effectiveCycleTime(source.type.baseCycleSec)
+        source.sourceTimerSec = min(source.sourceTimerSec + dt, interval)
+        if (source.sourceTimerSec < interval) return
 
-        if (!deliver(node.coord, node.facing, material)) {
-            node.markBlocked()
-            return
+        val material =
+            if (source.multiOutputMode) rawMaterials[source.sourceCursor % rawMaterials.size]
+            else source.selectedSourceMaterial
+        val item = ConveyorItem(LogisticsNode.nextItemId(), material, 0f, source.facing, source.facing)
+
+        if (moveFromSource(source, item)) {
+            source.sourceTimerSec = 0f
+            source.sourceCursor = (source.sourceCursor + 1) % rawMaterials.size
+            source.itemsTransferredCount++
+            source.blockedSec = 0f
+        } else {
+            source.blockedSec += dt
         }
-        node.markFlowing()
-        node.emitTimerSec = 0f
-        node.itemsTransferredCount++
-        if (!CheatFlags.unlimitedStorage) node.storageInventory[material] = stock - 1
-        if (node.multiOutputMode) node.rawCycleIndex = (cycleIndex + 1) % rawMaterials.size
     }
 
-    private fun pruneOutputWindow() {
-        while (outputTimestamps.isNotEmpty() && simTimeSec - outputTimestamps.first() > RATE_WINDOW_SEC) {
-            outputTimestamps.removeFirst()
+    private fun moveFromSource(source: LogisticsNode, item: ConveyorItem): Boolean {
+        val machine = source.targetMachine
+        if (machine != null && machineInput(machine, item.material)) return true
+        val outputs = source.getOutputDirections()
+        for (offset in outputs.indices) {
+            val slot = (source.outputCursor + offset) % outputs.size
+            val direction = outputs[slot]
+            val target = nodeAt(source, direction) ?: continue
+            item.exitDirection = direction
+            if (handOver(item, target, direction)) {
+                source.outputCursor = (slot + 1) % outputs.size
+                return true
+            }
         }
+        return false
+    }
+
+    private fun recordDeliveries() {
+        nodes.forEach { node ->
+            if (node.type == MachineType.STORAGE_OUT) {
+                repeat(node.itemsTransferredCount - node.countedForRate) { deliveryTimes.addLast(clockSec) }
+                node.countedForRate = node.itemsTransferredCount
+            }
+        }
+        while (deliveryTimes.isNotEmpty() && clockSec - deliveryTimes.first() > RATE_WINDOW_SEC) {
+            deliveryTimes.removeFirst()
+        }
+    }
+
+    private fun refreshMetrics(node: LogisticsNode, dt: Float) {
+        if (!node.type.isLogistics) return
+        val metrics = node.metrics
+        metrics.standardCycleTime =
+            if (node.isBeltLike) 1f / speedOf(node.type) else node.type.baseCycleSec
+
+        node.windowSec += dt
+        if (node.windowSec >= NODE_WINDOW_SEC) {
+            val moved = node.itemsTransferredCount - node.windowStartCount
+            metrics.throughputPerMin = moved * 60f / node.windowSec
+            metrics.actualCycleTime = if (moved > 0) node.windowSec / moved else 0f
+            node.windowSec = 0f
+            node.windowStartCount = node.itemsTransferredCount
+        }
+
+        val blocked = node.blockedSec >= JAM_THRESHOLD_SEC ||
+            (node.type == MachineType.STORAGE_OUT && !node.canAcceptItem())
+        val idle = when {
+            node.isBeltLike -> node.itemsOnBelt.isEmpty()
+            node.type == MachineType.STORAGE_OUT -> node.itemsTransferredCount == 0
+            else -> false
+        }
+        metrics.status = when {
+            blocked -> BottleneckStatus.BOTTLENECK_RED
+            idle -> BottleneckStatus.STARVED_YELLOW
+            else -> BottleneckStatus.BALANCED_GREEN
+        }
+        metrics.utilizationRate =
+            if (node.isBeltLike) node.itemsOnBelt.size.toFloat() / LogisticsNode.BELT_CAPACITY
+            else if (idle || blocked) 0f else 1f
+        metrics.oeeScore = IndustrialMath.oee(
+            if (blocked) 0f else 1f,
+            if (metrics.actualCycleTime > 0f) {
+                IndustrialMath.performance(metrics.standardCycleTime, metrics.actualCycleTime)
+            } else 0f,
+            1f
+        )
+        metrics.diagnosis = IndustrialMath.diagnosisFor(metrics.status)
     }
 
     private companion object {
-        const val BASE_SPEED = 1.5f
-        const val TURN_FACTOR = 0.75f
-        const val EMIT_INTERVAL_SEC = 0.6f
-        const val UNLIMITED_STOCK = 9999
+        const val BELT_SPEED = 1.5f
+        const val FAST_SPEED = 3.2f
+        const val TUNNEL_RANGE = 4
+        const val MAX_STEP_SEC = 0.05f
+        const val MAX_FRAME_SEC = 2.0f
+        const val JAM_THRESHOLD_SEC = 3.0f
         const val RATE_WINDOW_SEC = 60f
-        const val MAX_STEP_SEC = 0.1f
-        const val MAX_FRAME_SEC = 1f
+        const val MIN_RATE_SPAN_SEC = 10f
+        const val NODE_WINDOW_SEC = 5f
     }
 }

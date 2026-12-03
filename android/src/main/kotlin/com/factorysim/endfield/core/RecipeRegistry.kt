@@ -2,60 +2,58 @@ package com.factorysim.endfield.core
 
 object RecipeRegistry {
 
-    val all: List<Recipe> = listOf(
-        Recipe(
-            id = "smelt_steel_ingot",
-            machineType = MachineType.SMELTER,
-            inputs = mapOf(MaterialId.RAW_ORE to 1),
-            output = MaterialId.INGOT_STEEL,
-            outputQty = 1,
-            standardCycleTimeSec = 4.0f
-        ),
-        Recipe(
-            id = "smelt_silicon_wafer",
-            machineType = MachineType.SMELTER,
-            inputs = mapOf(MaterialId.RAW_SILICON to 1),
-            output = MaterialId.WAFER_SILICON,
-            outputQty = 1,
-            standardCycleTimeSec = 4.0f
-        ),
-        Recipe(
-            id = "mold_resin",
-            machineType = MachineType.MOLDING_MACHINE,
-            inputs = mapOf(MaterialId.RAW_POLYMER to 1),
-            output = MaterialId.RESIN_MOLD,
-            outputQty = 1,
-            standardCycleTimeSec = 5.0f
-        ),
-        Recipe(
-            id = "mold_servo_unit",
-            machineType = MachineType.MOLDING_MACHINE,
-            inputs = mapOf(MaterialId.INGOT_STEEL to 1, MaterialId.RESIN_MOLD to 1),
-            output = MaterialId.SERVO_UNIT,
-            outputQty = 1,
-            standardCycleTimeSec = 5.0f
-        ),
-        Recipe(
-            id = "assemble_circuit_board",
-            machineType = MachineType.ASSEMBLER,
-            inputs = mapOf(MaterialId.WAFER_SILICON to 1, MaterialId.INGOT_STEEL to 1),
-            output = MaterialId.CIRCUIT_BOARD,
-            outputQty = 1,
-            standardCycleTimeSec = 6.0f
-        ),
-        Recipe(
-            id = "qc_endfield_core",
-            machineType = MachineType.QC_STATION,
-            inputs = mapOf(MaterialId.CIRCUIT_BOARD to 1, MaterialId.SERVO_UNIT to 1),
-            output = MaterialId.ENDFIELD_CORE,
-            outputQty = 1,
-            standardCycleTimeSec = 8.0f
-        )
+    val allRecipes: List<Recipe> = listOf(
+        Recipe("crush_ore", MachineType.CRUSHER,
+            mapOf(MaterialId.RAW_ORE to 1), MaterialId.CRUSHED_ORE, 1, 2.0f),
+        Recipe("smelt_steel", MachineType.SMELTER,
+            mapOf(MaterialId.CRUSHED_ORE to 2, MaterialId.RAW_COAL to 1), MaterialId.INGOT_STEEL, 1, 4.0f),
+        Recipe("smelt_wafer", MachineType.SMELTER,
+            mapOf(MaterialId.RAW_SILICON to 2), MaterialId.WAFER_SILICON, 1, 4.0f),
+        Recipe("mold_resin", MachineType.MOLDING_MACHINE,
+            mapOf(MaterialId.RAW_POLYMER to 2), MaterialId.RESIN_MOLD, 1, 3.0f),
+        Recipe("mix_solvent", MachineType.CHEMICAL_MIXER,
+            mapOf(MaterialId.RAW_COAL to 1, MaterialId.RAW_POLYMER to 1), MaterialId.CHEMICAL_SOLVENT, 1, 3.5f),
+        Recipe("assemble_circuit", MachineType.ASSEMBLER,
+            mapOf(MaterialId.WAFER_SILICON to 1, MaterialId.RESIN_MOLD to 1), MaterialId.CIRCUIT_BOARD, 1, 5.0f),
+        Recipe("assemble_servo", MachineType.ASSEMBLER,
+            mapOf(MaterialId.INGOT_STEEL to 2, MaterialId.CIRCUIT_BOARD to 1), MaterialId.SERVO_UNIT, 1, 6.0f),
+        Recipe("assemble_battery", MachineType.ASSEMBLER,
+            mapOf(MaterialId.INGOT_STEEL to 1, MaterialId.CHEMICAL_SOLVENT to 2), MaterialId.BATTERY_CELL, 1, 5.5f),
+        Recipe("assemble_core", MachineType.ASSEMBLER,
+            mapOf(MaterialId.SERVO_UNIT to 1, MaterialId.BATTERY_CELL to 1, MaterialId.CIRCUIT_BOARD to 1),
+            MaterialId.ENDFIELD_CORE, 1, 8.0f),
+        Recipe("pack_crate", MachineType.PACKAGING_MACHINE,
+            mapOf(MaterialId.ENDFIELD_CORE to 1, MaterialId.RESIN_MOLD to 1), MaterialId.PACKAGED_CRATE, 1, 3.0f)
     )
 
-    fun getRecipesFor(type: MachineType): List<Recipe> =
-        all.filter { it.machineType == type }
+    private val byIdMap: Map<String, Recipe> = allRecipes.associateBy { it.id }
+    private val byOutputMap: Map<MaterialId, Recipe> = allRecipes.associateBy { it.output }
 
-    fun getDefaultRecipe(type: MachineType): Recipe? =
-        all.firstOrNull { it.machineType == type }
+    fun getById(id: String): Recipe? = byIdMap[id]
+
+    fun getRecipesFor(machineType: MachineType): List<Recipe> =
+        allRecipes.filter { it.machineType == machineType }
+
+    fun getRecipeProducing(material: MaterialId): Recipe? = byOutputMap[material]
+
+    fun findCraftable(machineType: MachineType, stock: Map<MaterialId, Int>): Recipe? =
+        getRecipesFor(machineType)
+            .filter { recipe -> recipe.inputs.all { (material, qty) -> (stock[material] ?: 0) >= qty } }
+            .maxByOrNull { it.output.tier }
+
+    fun rawRequirements(material: MaterialId, quantity: Float = 1f): Map<MaterialId, Float> {
+        val totals = mutableMapOf<MaterialId, Float>()
+        accumulate(material, quantity, totals)
+        return totals
+    }
+
+    private fun accumulate(material: MaterialId, quantity: Float, totals: MutableMap<MaterialId, Float>) {
+        val recipe = byOutputMap[material]
+        if (recipe == null) {
+            totals[material] = (totals[material] ?: 0f) + quantity
+            return
+        }
+        val batches = quantity / recipe.outputQty
+        recipe.inputs.forEach { (input, qty) -> accumulate(input, qty * batches, totals) }
+    }
 }

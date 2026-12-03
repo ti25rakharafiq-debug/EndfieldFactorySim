@@ -1,47 +1,93 @@
 package com.factorysim.endfield.core
 
+import kotlin.math.ceil
+import kotlin.math.sqrt
+
 object IndustrialMath {
 
-    private const val TURN_FRICTION_PENALTY_SEC = 0.35f
-    private const val ZERO_CYCLE_SEC = 0.05f
+    const val MIN_CYCLE_SEC = 0.01f
 
-    fun calcActualCycleTime(standardSec: Float, powerEfficiency: Float): Float {
-        if (CheatFlags.zeroCycleTime) return ZERO_CYCLE_SEC
-        return standardSec / powerEfficiency.coerceAtLeast(0.1f)
+    fun effectiveCycleTime(standardSec: Float): Float =
+        if (CheatFlags.zeroCycleTime) MIN_CYCLE_SEC else standardSec.coerceAtLeast(MIN_CYCLE_SEC)
+
+    fun taktTimeSec(availableSec: Float, demandUnits: Float): Float =
+        if (demandUnits <= 0f) 0f else availableSec / demandUnits
+
+    fun throughputPerMin(cycleSec: Float, outputQty: Int = 1): Float =
+        if (cycleSec <= 0f) 0f else 60f / cycleSec * outputQty
+
+    fun utilization(busySec: Float, totalSec: Float): Float =
+        if (totalSec <= 0f) 0f else (busySec / totalSec).coerceIn(0f, 1f)
+
+    fun availability(runSec: Float, plannedSec: Float): Float = utilization(runSec, plannedSec)
+
+    fun performance(standardCycleSec: Float, actualCycleSec: Float): Float =
+        if (actualCycleSec <= 0f) 0f else (standardCycleSec / actualCycleSec).coerceIn(0f, 1f)
+
+    fun quality(goodUnits: Int, totalUnits: Int): Float =
+        if (totalUnits <= 0) 1f else (goodUnits.toFloat() / totalUnits).coerceIn(0f, 1f)
+
+    fun oee(availability: Float, performance: Float, quality: Float): Float =
+        availability.coerceIn(0f, 1f) * performance.coerceIn(0f, 1f) * quality.coerceIn(0f, 1f)
+
+    fun machinesRequired(cycleSec: Float, taktSec: Float): Int =
+        if (taktSec <= 0f || cycleSec <= 0f) 0 else ceil(cycleSec / taktSec - 0.0001f).toInt().coerceAtLeast(1)
+
+    fun lineBalanceEfficiency(stationTimes: List<Float>): Float {
+        val longest = stationTimes.maxOrNull() ?: return 0f
+        if (longest <= 0f) return 0f
+        return (stationTimes.sum() / (stationTimes.size * longest)).coerceIn(0f, 1f)
     }
 
-    fun calcMotionTransferTime(
-        beltLengthTiles: Int,
-        turnCount: Int,
-        beltSpeedTilesPerSec: Float
-    ): Float {
-        val speed = beltSpeedTilesPerSec.coerceAtLeast(0.001f)
-        val straightTime = beltLengthTiles.coerceAtLeast(0) * (1.0f / speed)
-        val turnPenalty = turnCount.coerceAtLeast(0) * TURN_FRICTION_PENALTY_SEC
-        return straightTime + turnPenalty
+    fun balanceDelay(stationTimes: List<Float>): Float =
+        if (stationTimes.isEmpty()) 0f else 1f - lineBalanceEfficiency(stationTimes)
+
+    fun smoothnessIndex(stationTimes: List<Float>): Float {
+        val longest = stationTimes.maxOrNull() ?: return 0f
+        var sum = 0f
+        stationTimes.forEach { sum += (longest - it) * (longest - it) }
+        return sqrt(sum)
     }
 
-    fun evaluateLineBalance(
-        utilization: Float,
-        inputBlocked: Boolean,
-        outputBlocked: Boolean,
-        hasPower: Boolean
-    ): Pair<BottleneckStatus, String> {
-        return when {
-            !hasPower ->
-                Pair(BottleneckStatus.NO_POWER_GRAY, "No Power Grid Connection / Brownout")
-            outputBlocked ->
-                Pair(BottleneckStatus.BOTTLENECK_RED, "Downstream Bottleneck: Output Blocked")
-            inputBlocked && utilization >= 0.85f ->
-                Pair(BottleneckStatus.BOTTLENECK_RED, "Capacity Bottleneck: Input Queue Full")
-            utilization in 0.80f..1.0f ->
-                Pair(BottleneckStatus.BALANCED_GREEN, "Line Balanced: Optimal Flow")
-            else ->
-                Pair(BottleneckStatus.STARVED_YELLOW, "Starved / Idle: Waiting Upstream Supply")
-        }
+    fun bottleneckIndex(stationTimes: List<Float>): Int =
+        stationTimes.indices.maxByOrNull { stationTimes[it] } ?: -1
+
+    fun littlesLawWip(throughputPerSec: Float, flowTimeSec: Float): Float =
+        (throughputPerSec * flowTimeSec).coerceAtLeast(0f)
+
+    fun classify(powered: Boolean, starved: Boolean, blocked: Boolean): BottleneckStatus = when {
+        !powered && !CheatFlags.infinitePower -> BottleneckStatus.NO_POWER_GRAY
+        blocked -> BottleneckStatus.BOTTLENECK_RED
+        starved -> BottleneckStatus.STARVED_YELLOW
+        else -> BottleneckStatus.BALANCED_GREEN
     }
 
-    fun calcOee(availability: Float, performance: Float, quality: Float): Float {
-        return (availability * performance * quality * 100f).coerceIn(0f, 100f)
+    fun diagnosisFor(status: BottleneckStatus): String = when (status) {
+        BottleneckStatus.BALANCED_GREEN -> "Seimbang: aliran lancar."
+        BottleneckStatus.STARVED_YELLOW -> "Kekurangan bahan: periksa jalur masuk."
+        BottleneckStatus.BOTTLENECK_RED -> "Bottleneck: keluaran tertahan, periksa jalur atau mesin berikutnya."
+        BottleneckStatus.NO_POWER_GRAY -> "Tanpa daya: sambungkan ke jaringan listrik."
+    }
+
+    fun updateMetrics(
+        metrics: MachineMetrics,
+        standardCycleSec: Float,
+        actualCycleSec: Float,
+        busySec: Float,
+        totalSec: Float,
+        outputQty: Int,
+        powered: Boolean,
+        starved: Boolean,
+        blocked: Boolean
+    ) {
+        metrics.standardCycleTime = standardCycleSec
+        metrics.actualCycleTime = actualCycleSec
+        metrics.utilizationRate = utilization(busySec, totalSec)
+        metrics.oeeScore = oee(metrics.utilizationRate, performance(standardCycleSec, actualCycleSec), 1f)
+        metrics.status = classify(powered, starved, blocked)
+        metrics.throughputPerMin =
+            if (metrics.status == BottleneckStatus.NO_POWER_GRAY) 0f
+            else throughputPerMin(actualCycleSec, outputQty) * metrics.utilizationRate
+        metrics.diagnosis = diagnosisFor(metrics.status)
     }
 }
