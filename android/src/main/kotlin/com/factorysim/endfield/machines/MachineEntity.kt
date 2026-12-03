@@ -8,7 +8,7 @@ import com.factorysim.endfield.world.GridCoord
 class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Direction) {
     constructor(type: MachineType, x: Int, z: Int, facing: Direction) : this(GridCoord(x, z), type, facing)
 
-    var activeRecipe: Recipe? = RecipeRegistry.getDefaultRecipe(type)
+    var activeRecipe: Recipe? = RecipeRegistry.getRecipesFor(type).firstOrNull()
     val inputBuffer: MutableMap<MaterialId, Int> = mutableMapOf()
     val outputBuffer: MutableMap<MaterialId, Int> = mutableMapOf()
     var craftProgressSec: Float = 0f
@@ -21,6 +21,8 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
     var powerEfficiency: Float = 1.0f
     var activeTimeWindow: Float = 0f
     var totalTimeWindow: Float = 0f
+    var itemsDestroyed: Int = 0
+    var processingMaterial: MaterialId? = null
     val metrics: MachineMetrics = MachineMetrics(
         standardCycleTime = activeRecipe?.standardCycleTimeSec ?: type.baseCycleSec,
         actualCycleTime = activeRecipe?.standardCycleTimeSec ?: type.baseCycleSec
@@ -31,13 +33,34 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
     private val samples = ArrayDeque<Sample>()
     private var producedInWindow: Int = 0
 
+    fun inputTotal(): Int = inputBuffer.values.sum()
+
+    fun outputTotal(): Int = outputBuffer.values.sum()
+
     fun tryAcceptInput(material: MaterialId): Boolean {
+        if (type == MachineType.INCINERATOR || type == MachineType.QC_STATION) {
+            if (inputTotal() >= BUFFER_CAPACITY) return false
+            inputBuffer[material] = (inputBuffer[material] ?: 0) + 1
+            return true
+        }
         val recipe = activeRecipe ?: return false
         if (!recipe.inputs.containsKey(material)) return false
         val current = inputBuffer[material] ?: 0
         if (current >= BUFFER_CAPACITY) return false
         inputBuffer[material] = current + 1
         return true
+    }
+
+    fun takeOneInput(): MaterialId? {
+        val entry = inputBuffer.entries.firstOrNull { it.value > 0 } ?: return null
+        val material = entry.key
+        val remaining = entry.value - 1
+        if (remaining > 0) {
+            inputBuffer[material] = remaining
+        } else {
+            inputBuffer.remove(material)
+        }
+        return material
     }
 
     fun cycleNextRecipe() {
@@ -50,6 +73,7 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
         outputBuffer.keys.retainAll { it == next.output }
         isCrafting = false
         craftProgressSec = 0f
+        processingMaterial = null
         resetWindow()
     }
 
@@ -60,9 +84,9 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
         producedInWindow += produced
         while (samples.size > 1 && totalTimeWindow - samples.first().dt >= WINDOW_SEC) {
             val old = samples.removeFirst()
-            totalTimeWindow -= old.dt
-            activeTimeWindow -= old.activeDt
-            producedInWindow -= old.produced
+            totalTimeWindow = (totalTimeWindow - old.dt).coerceAtLeast(0f)
+            activeTimeWindow = (activeTimeWindow - old.activeDt).coerceAtLeast(0f)
+            producedInWindow = (producedInWindow - old.produced).coerceAtLeast(0)
         }
     }
 
@@ -85,5 +109,4 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
     }
 }
 
-internal fun FactoryGrid.cellAt(x: Int, z: Int) =
-    if (x in 0 until width && z in 0 until height) getCell(GridCoord(x, z)) else null
+internal fun FactoryGrid.cellAt(x: Int, z: Int) = getCellXZ(x, z)

@@ -22,9 +22,14 @@ class SimulationEngine(
     var globalOee: Float = 0f
     var totalPowerGeneratedKw: Float = 0f
     var totalPowerConsumedKw: Float = 0f
+    var batteryChargePercent: Float = 0f
     var elapsedSimSeconds: Float = 0f
 
     private var accumulator: Float = 0f
+
+    init {
+        logisticsManager.machineInput = { machine, material -> machine.tryAcceptInput(material) }
+    }
 
     fun update(rawDelta: Float) {
         if (CheatFlags.autoBalanceTrigger) {
@@ -56,13 +61,18 @@ class SimulationEngine(
         powerManager.update(machines, FIXED_STEP)
         grid.syncPowerFlags()
         productionProcessor.update(machines, FIXED_STEP)
-        logisticsManager.update(nodes, FIXED_STEP)
+
+        // LogisticsManager multiplies dt by the sim speed itself; pre-divide so speed is applied exactly once.
+        val speed = CheatFlags.simSpeedMultiplier
+        val logisticsDt = if (speed > 0f) FIXED_STEP / speed else 0f
+        logisticsManager.update(nodes, logisticsDt)
         elapsedSimSeconds += FIXED_STEP
     }
 
     private fun refreshKpis() {
         totalPowerGeneratedKw = powerManager.totalGeneratedKw
         totalPowerConsumedKw = powerManager.totalConsumedKw
+        batteryChargePercent = powerManager.batteryChargePercent
 
         var oeeSum = 0f
         var oeeCount = 0
@@ -71,7 +81,11 @@ class SimulationEngine(
                 MachineType.STORAGE_IN,
                 MachineType.STORAGE_OUT,
                 MachineType.POWER_GENERATOR,
-                MachineType.POWER_POLE -> Unit
+                MachineType.SOLAR_ARRAY,
+                MachineType.POWER_POLE,
+                MachineType.SUBSTATION,
+                MachineType.BUFFER_BATTERY,
+                MachineType.INCINERATOR -> Unit
                 else -> {
                     oeeSum += machine.metrics.oeeScore
                     oeeCount++
