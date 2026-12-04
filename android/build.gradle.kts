@@ -73,7 +73,7 @@ android {
 }
 
 dependencies {
-    implementation("net.mgsx.gltf:gdx-gltf:2.2.1")
+    implementation("io.github.mgsx-dev.gdx-gltf:core:2.2.1")
     implementation("com.badlogicgames.gdx:gdx-freetype:$gdxVersion")
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("com.badlogicgames.gdx:gdx:$gdxVersion")
