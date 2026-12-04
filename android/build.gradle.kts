@@ -52,7 +52,7 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.srcDirs("src/main/jniLibs")
-            assets.srcDirs("src/main/assets")
+            assets.srcDirs("assets", "src/main/assets")
         }
     }
 

@@ -130,8 +130,10 @@ class V4AssetManager : Disposable {
     fun getMusic(path: String): Music? =
         fetch(resolve(DIR_AUDIO, path, ".wav"), Music::class.java)
 
-    private fun machinePath(type: MachineType): String =
-        "$DIR_MACHINES/${type.name.lowercase()}.glb"
+    private fun machinePath(type: MachineType): String {
+        val fileName = if (type == MachineType.PACKAGING_MACHINE) "packager" else type.name.lowercase()
+        return "$DIR_MACHINES/$fileName.glb"
+    }
 
     private fun resolve(dir: String, name: String, ext: String): String {
         var path = name.removePrefix("assets/")

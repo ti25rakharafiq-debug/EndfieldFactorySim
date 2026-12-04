@@ -67,7 +67,7 @@ class FactoryGameMain : ApplicationAdapter() {
     private var lastWidth = 0
     private var lastHeight = 0
 
-    private val rawMaterials = listOf(MaterialId.RAW_ORE, MaterialId.RAW_SILICON, MaterialId.RAW_POLYMER)
+    private val rawMaterials = listOf(MaterialId.RAW_ORE, MaterialId.RAW_SILICON, MaterialId.RAW_POLYMER, MaterialId.RAW_COAL)
 
     /** Empty tile that currently shows a build preview. */
     private var pendingCoord: GridCoord? = null
@@ -634,8 +634,6 @@ class FactoryGameMain : ApplicationAdapter() {
             rejectFlow = reject * perMinute
         )
         analyticsPanel.recordMinuteSample(sample)
-        if (V3RuntimeState.history.lastOrNull() != sample) V3RuntimeState.history.add(sample)
-        while (V3RuntimeState.history.size > MAX_HISTORY) V3RuntimeState.history.removeAt(0)
 
         nextSampleAtSec = simulationEngine.elapsedSimSeconds + SAMPLE_PERIOD_SEC
         resetSampleWindow()
@@ -826,12 +824,16 @@ class FactoryGameMain : ApplicationAdapter() {
 
     private fun updatePowerOverlay(coord: GridCoord) {
         val cell = grid.getCell(coord)
-        val isPowerSource = cell?.machine?.type == MachineType.POWER_GENERATOR ||
-            cell?.logistics?.type == MachineType.POWER_POLE
-        if (isPowerSource) {
+        val type = cell?.machine?.type ?: cell?.logistics?.type
+        val radius = when (type) {
+            MachineType.SUBSTATION -> 9
+            MachineType.POWER_GENERATOR, MachineType.SOLAR_ARRAY, MachineType.POWER_POLE -> 5
+            else -> 0
+        }
+        if (radius > 0) {
             val tiles = ArrayList<GridCoord>()
-            for (x in (coord.x - 5)..(coord.x + 5)) {
-                for (z in (coord.z - 5)..(coord.z + 5)) {
+            for (x in (coord.x - radius)..(coord.x + radius)) {
+                for (z in (coord.z - radius)..(coord.z + radius)) {
                     val c = GridCoord(x, z)
                     if (grid.isValid(c)) tiles.add(c)
                 }

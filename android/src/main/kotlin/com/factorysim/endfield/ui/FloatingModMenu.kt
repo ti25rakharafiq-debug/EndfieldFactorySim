@@ -202,6 +202,8 @@ class FloatingModMenu(
     }
 
     fun resize(width: Int, height: Int) {
+        val vw = stage.viewport.worldWidth
+        val vh = stage.viewport.worldHeight
         if (userMoved) clampToStage() else anchorTopLeft()
         syncPanel()
     }

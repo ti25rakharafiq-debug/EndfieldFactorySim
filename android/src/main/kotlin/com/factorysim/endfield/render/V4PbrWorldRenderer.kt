@@ -127,8 +127,8 @@ class V4PbrWorldRenderer(
     // plain (non-PBR) pass for belt items and translucent ghosts
     private val plainBatch = ModelBatch()
     private val plainAmbient = ColorAttribute(ColorAttribute.AmbientLight, 0.55f, 0.52f, 0.48f, 1f)
-    private val plainSun = DirectionalLight().set(0.62f, 0.56f, 0.46f, -0.55f, -1f, -0.35f)
-    private val plainFill = DirectionalLight().set(0.18f, 0.22f, 0.3f, 0.6f, -0.35f, 0.7f)
+    private val plainSun = DirectionalLight().set(1.0f, 0.96f, 0.88f, -0.55f, -1f, -0.35f)
+    private val plainFill = DirectionalLight().set(1.0f, 0.96f, 0.88f, 0.6f, -0.35f, 0.7f)
     private val plainEnv = Environment().apply {
         set(plainAmbient)
         add(plainSun)
@@ -254,7 +254,7 @@ class V4PbrWorldRenderer(
         if (lastDark == dark) return
         lastDark = dark
         if (dark) {
-            Gdx.gl.glClearColor(0.075f, 0.07f, 0.08f, 1f)
+            Gdx.gl.glClearColor(0.53f, 0.78f, 0.94f, 1f)
             sun.baseColor.set(0.72f, 0.78f, 1.0f, 1f)
             sun.intensity = 1.6f
             sceneManager.setAmbientLight(0.06f)
