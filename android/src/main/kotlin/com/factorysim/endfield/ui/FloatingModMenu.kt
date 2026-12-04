@@ -218,7 +218,7 @@ class FloatingModMenu(
         const val PILL_H = 64f
         const val BTN_W = 340f
         const val BTN_H = 64f
-        const val SIDE_MARGIN = 8f
+        const val SIDE_MARGIN = 230f
         const val TOP_INSET = 84f
     }
 }

@@ -93,19 +93,14 @@ class V4PbrWorldRenderer(
         private const val PROP_ROBOT = "worker_robot"
 
         private const val MAX_PARTICLES = 520
-        private const val CONVEYOR_BASE_YAW_OFFSET = 180f
-        private const val FAST_CONVEYOR_BASE_YAW_OFFSET = 180f
-        private const val UNDERGROUND_BELT_BASE_YAW_OFFSET = 180f
-        private const val SPLITTER_BASE_YAW_OFFSET = 180f
-        private const val MERGER_BASE_YAW_OFFSET = 180f
+        private const val GLB_LOGISTICS_YAW_OFFSET = 90.0f
 
-        /** The generated belt meshes all advance along local +Z. */
-        private val LOGISTICS_BASE_YAW_OFFSETS = mapOf(
-            MachineType.CONVEYOR to CONVEYOR_BASE_YAW_OFFSET,
-            MachineType.FAST_CONVEYOR to FAST_CONVEYOR_BASE_YAW_OFFSET,
-            MachineType.UNDERGROUND_BELT to UNDERGROUND_BELT_BASE_YAW_OFFSET,
-            MachineType.SPLITTER to SPLITTER_BASE_YAW_OFFSET,
-            MachineType.MERGER to MERGER_BASE_YAW_OFFSET
+        private val LOGISTICS_GLB_TYPES: Set<MachineType> = EnumSet.of(
+            MachineType.CONVEYOR,
+            MachineType.FAST_CONVEYOR,
+            MachineType.UNDERGROUND_BELT,
+            MachineType.SPLITTER,
+            MachineType.MERGER
         )
 
         /** Only these get a ground Andon beacon + a worker. Utility / Storage / Belts never do. */
@@ -189,6 +184,7 @@ class V4PbrWorldRenderer(
     private val nodeVisuals = HashMap<LogisticsNode, NodeVisual>()
     private val ghostInstances = HashMap<Pair<MachineType, Boolean>, ModelInstance>()
     private val itemInstances = HashMap<MaterialId, ModelInstance>()
+    private var beltTreadTexture: Texture? = null
 
     // particles
     private val fx = Fx()
@@ -249,6 +245,11 @@ class V4PbrWorldRenderer(
 
         Gdx.gl.glViewport(0, 0, viewportWidth, viewportHeight)
         Gdx.gl.glDepthMask(true)
+        if (UiThemeState.isDarkTheme) {
+            Gdx.gl.glClearColor(0.53f, 0.78f, 0.94f, 1f)
+        } else {
+            Gdx.gl.glClearColor(0.87f, 0.84f, 0.78f, 1f)
+        }
         val coverage = if (Gdx.graphics.bufferFormat.coverageSampling) GL20.GL_COVERAGE_BUFFER_BIT_NV else 0
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT or GL20.GL_DEPTH_BUFFER_BIT or coverage)
 
@@ -267,7 +268,7 @@ class V4PbrWorldRenderer(
         plainBatch.end()
 
         fx.render()
-        renderOverlays()
+        renderOverlays(logisticsNodes)
     }
 
     // ------------------------------------------------------------------ theme / lighting
@@ -376,7 +377,7 @@ class V4PbrWorldRenderer(
         cameraController.camera.frustum.sphereInFrustum(x, 0.6f, z, 1.2f)
 
     private fun visibleFloor(): Boolean {
-        val radius = sqrt(floorWidth * floorWidth + floorDepth * floorDepth) * 0.5f
+        val radius = sqrt((floorWidth * floorWidth + floorDepth * floorDepth).toFloat()) * 0.5f
         return cameraController.camera.frustum.sphereInFrustum(
             floorWidth * 0.5f, 0f, floorDepth * 0.5f, radius
         )
@@ -389,11 +390,20 @@ class V4PbrWorldRenderer(
         Direction.SOUTH -> -90f
     }
 
-    private fun machineYawOf(type: MachineType, direction: Direction): Float =
-        LOGISTICS_BASE_YAW_OFFSETS[type]?.let { -direction.ordinal * 90f + it } ?: yawOf(direction)
+    private fun machineYawOf(type: MachineType, direction: Direction, procedural: Boolean): Float {
+        val offset = if (!procedural && type in LOGISTICS_GLB_TYPES) GLB_LOGISTICS_YAW_OFFSET else 0f
+        return yawOf(direction) + offset
+    }
 
-    private fun place(instance: ModelInstance, x: Float, z: Float, facing: Direction, type: MachineType) {
-        instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, machineYawOf(type, facing))
+    private fun place(
+        instance: ModelInstance,
+        x: Float,
+        z: Float,
+        facing: Direction,
+        type: MachineType,
+        procedural: Boolean = false
+    ) {
+        instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, machineYawOf(type, facing, procedural))
     }
 
     /** Places an object at a local offset of the machine's tile, rotated together with `machine.facing`. */
@@ -479,7 +489,7 @@ class V4PbrWorldRenderer(
         val instance = v.scene.modelInstance
         val inView = visible(x, z)
         v.sceneAttached = setSceneAttached(v.scene, v.sceneAttached, inView)
-        place(instance, x, z, machine.facing, machine.type)
+        place(instance, x, z, machine.facing, machine.type, v.procedural)
         if (v.procedural) {
             modelFactory.animate(instance, v.clock + (machine.coord.x * 7 + machine.coord.z * 13) * 0.1f)
         } else {
@@ -649,11 +659,42 @@ class V4PbrWorldRenderer(
         return visual
     }
 
+    private fun ensureBeltTreadTexture(): Texture {
+        beltTreadTexture?.let { return it }
+        val size = 64
+        val pm = Pixmap(size, size, Pixmap.Format.RGBA8888)
+        pm.setColor(0.24f, 0.27f, 0.31f, 1f)
+        pm.fill()
+        pm.setColor(0.88f, 0.93f, 0.98f, 1f)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val dx = kotlin.math.abs(x - size / 2)
+                val band = (y + dx) % 16
+                if (band in 0..4 && dx < 24) {
+                    pm.drawPixel(x, y)
+                }
+            }
+        }
+        val tex = Texture(pm)
+        pm.dispose()
+        tex.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat)
+        tex.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+        beltTreadTexture = tex
+        return tex
+    }
+
     private fun cloneBeltTextureAttributes(instance: ModelInstance): List<TextureAttribute> {
         val scrolling = ArrayList<TextureAttribute>()
+        val tread = ensureBeltTreadTexture()
         for (material in instance.materials) {
-            val baseColor = material.get(PBRTextureAttribute.BaseColorTexture) as? TextureAttribute
-            val diffuse = material.get(TextureAttribute.Diffuse) as? TextureAttribute
+            val id = (material.id ?: "").lowercase()
+            var baseColor = material.get(PBRTextureAttribute.BaseColorTexture) as? TextureAttribute
+            var diffuse = material.get(TextureAttribute.Diffuse) as? TextureAttribute
+            if (baseColor == null && diffuse == null && (id.contains("rubber") || id.contains("belt"))) {
+                val attr = PBRTextureAttribute(PBRTextureAttribute.BaseColorTexture, tread)
+                material.set(attr)
+                baseColor = attr
+            }
             for (attribute in listOfNotNull(baseColor, diffuse).distinct()) {
                 val copy = attribute.copy() as TextureAttribute
                 material.set(copy)
@@ -667,10 +708,14 @@ class V4PbrWorldRenderer(
         for (material in instance.materials) {
             val id = (material.id ?: "").lowercase()
             val tint = when {
-                type == MachineType.FAST_CONVEYOR && (id.contains("chassis") || id.contains("steel")) ->
-                    Color(0.5f, 0.18f, 0.035f, 1f)
-                type == MachineType.SPLITTER && id.contains("glow") -> Color(0.08f, 1f, 0.34f, 1f)
-                type == MachineType.MERGER && id.contains("glow") -> Color(1f, 0.48f, 0.04f, 1f)
+                type == MachineType.FAST_CONVEYOR && (id.contains("chassis") || id.contains("steel") || id.contains("glow")) ->
+                    Color(0.95f, 0.42f, 0.06f, 1f)
+                type == MachineType.SPLITTER && (id.contains("glow") || id.contains("chassis")) ->
+                    Color(0.08f, 0.95f, 0.48f, 1f)
+                type == MachineType.MERGER && (id.contains("glow") || id.contains("chassis")) ->
+                    Color(1f, 0.55f, 0.05f, 1f)
+                type == MachineType.UNDERGROUND_BELT && id.contains("glow") ->
+                    Color(0.25f, 0.75f, 1f, 1f)
                 else -> null
             } ?: continue
             material.set(ColorAttribute.createEmissive(tint.r, tint.g, tint.b, tint.a))
@@ -692,7 +737,7 @@ class V4PbrWorldRenderer(
             val z = node.coord.z + 0.5f
             val inView = visible(x, z)
             v.sceneAttached = setSceneAttached(v.scene, v.sceneAttached, inView)
-            place(instance, x, z, node.facing, node.type)
+            place(instance, x, z, node.facing, node.type, v.procedural)
             if (inView && v.scrollTextures.isNotEmpty()) {
                 val speed = if (node.type == MachineType.FAST_CONVEYOR) 2f else 1f
                 v.scrollOffset = (v.scrollOffset + delta * BELT_SCROLL_SPEED * speed) % 1f
@@ -772,7 +817,7 @@ class V4PbrWorldRenderer(
             (material.get(BlendingAttribute.Type) as? BlendingAttribute)?.opacity = opacity
         }
         modelFactory.animate(instance, time)
-        place(instance, coord.x + 0.5f, coord.z + 0.5f, facing, type)
+        place(instance, coord.x + 0.5f, coord.z + 0.5f, facing, type, true)
         plainBatch.render(instance, plainEnv)
     }
 
@@ -1007,10 +1052,58 @@ class V4PbrWorldRenderer(
         else shapeRenderer.setColor(0.95f, 0.2f, 0.15f, 0.4f)
     }
 
-    private fun renderOverlays() {
+    private fun renderBeltChevrons(logisticsNodes: Collection<LogisticsNode>) {
+        if (logisticsNodes.isEmpty()) return
+        beginFloorLayer(0.24f)
+        for (node in logisticsNodes) {
+            val x = node.coord.x + 0.5f
+            val z = node.coord.z + 0.5f
+            if (!visible(x, z)) continue
+            val fx = node.facing.dx.toFloat()
+            val fz = node.facing.dz.toFloat()
+            val speed = if (node.type == MachineType.FAST_CONVEYOR) 2.4f else 1.2f
+            val phase = (time * speed) % 1f
+
+            when (node.type) {
+                MachineType.CONVEYOR, MachineType.FAST_CONVEYOR -> {
+                    if (node.type == MachineType.FAST_CONVEYOR) shapeRenderer.setColor(1f, 0.65f, 0.1f, 0.92f)
+                    else shapeRenderer.setColor(0.35f, 0.92f, 1f, 0.85f)
+                    for (k in 0..1) {
+                        val t = ((phase + k * 0.5f) % 1f) - 0.5f
+                        val cx = x + fx * t * 0.72f
+                        val cz = z + fz * t * 0.72f
+                        shapeRenderer.triangle(
+                            cx + fx * 0.14f, cz + fz * 0.14f,
+                            cx - fx * 0.08f - fz * 0.15f, cz - fz * 0.08f + fx * 0.15f,
+                            cx - fx * 0.08f + fz * 0.15f, cz - fz * 0.08f - fx * 0.15f
+                        )
+                    }
+                }
+                MachineType.SPLITTER -> {
+                    shapeRenderer.setColor(0.12f, 1f, 0.52f, 0.95f)
+                    arrow(node.coord, node.facing)
+                    arrow(node.coord, node.facing.nextClockwise())
+                    arrow(node.coord, node.facing.opposite().nextClockwise())
+                }
+                MachineType.MERGER -> {
+                    shapeRenderer.setColor(1f, 0.52f, 0.08f, 0.95f)
+                    arrow(node.coord, node.facing)
+                    shapeRenderer.rect(x - 0.18f, z - 0.18f, 0.36f, 0.36f)
+                }
+                MachineType.UNDERGROUND_BELT -> {
+                    shapeRenderer.setColor(0.2f, 0.8f, 1f, 0.95f)
+                    arrow(node.coord, node.facing)
+                }
+                else -> {}
+            }
+        }
+        shapeRenderer.end()
+    }
+
+    private fun renderOverlays(logisticsNodes: Collection<LogisticsNode>) {
         val preview = ghost
         val cursor = selectedTile
-        if (powerCoverageTiles.isEmpty() && preview == null && cursor == null && dragGhostPath.isEmpty()) return
+        if (logisticsNodes.isEmpty() && powerCoverageTiles.isEmpty() && preview == null && cursor == null && dragGhostPath.isEmpty()) return
 
         Gdx.gl.glEnable(GL20.GL_BLEND)
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
@@ -1018,6 +1111,8 @@ class V4PbrWorldRenderer(
         Gdx.gl.glDepthFunc(GL20.GL_LEQUAL)
         Gdx.gl.glDisable(GL20.GL_CULL_FACE)
         shapeRenderer.projectionMatrix = cameraController.camera.combined
+
+        renderBeltChevrons(logisticsNodes)
 
         if (powerCoverageTiles.isNotEmpty()) {
             beginFloorLayer(0.025f)
@@ -1082,6 +1177,8 @@ class V4PbrWorldRenderer(
         diffuseCubemap?.dispose()
         specularCubemap?.dispose()
         brdfLut?.dispose()
+        beltTreadTexture?.dispose()
+        beltTreadTexture = null
         plainBatch.dispose()
         shapeRenderer.dispose()
         realistic.dispose()
