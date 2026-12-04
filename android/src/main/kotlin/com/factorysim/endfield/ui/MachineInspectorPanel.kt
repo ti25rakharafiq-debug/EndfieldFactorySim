@@ -378,6 +378,175 @@ class MachineInspectorPanel(
 
         val util = data.utilizationPercent
         utilMeter.text = "Utilization ${percent(util)}"
-utilMeter.fraction = if (util != null) util / 100f else -1f utilMeter.fillColor.set(TacticalArt.CYAN) val oee = data.oeePercent oeeMeter.text = "OEE ${percent(oee)}" oeeMeter.fraction = if (oee != null) oee / 100f else -1f oeeMeter.fillColor.set( if (oee == null) TacticalArt.GRAY else if (oee >= 85f) TacticalArt.EMERALD else if (oee >= 60f) TacticalArt.AMBER else TacticalArt.RED ) diagnosisLabel.setText(data.diagnosis ?: diagnose(data)) if (hasWorker) refreshWorker(coord) updateFooter(data.switchAction) return true } private val stateStyles = HashMap<Color, Label.LabelStyle>() private fun stateStyle(c: Color): Label.LabelStyle = stateStyles.getOrPut(c) { Label.LabelStyle(font, Color(c)) } private fun refreshWorker(coord: GridCoord) { val worker = V3RuntimeState.workers[coord] ?: WorkerAssignment() val andon = V3RuntimeState.andonByCoord[coord] val broken = worker.isBroken || andon == AndonState.BROKEN_RED val human = worker.type == WorkerType.HUMAN val pct = worker.staminaPercent.coerceIn(0f, 100f) val tired = V3RuntimeState.gameMode != GameMode.EASY && worker.staminaPercent < 30f humanButton.setTone(if (human) TacTone.CYAN else TacTone.NEUTRAL) robotButton.setTone(if (human) TacTone.NEUTRAL else TacTone.AMBER) workerMeter.text = (if (human) "Stamina " else "Uptime ") + "${pct.roundToInt()}%" workerMeter.fraction = pct / 100f workerMeter.fillColor.set( if (pct >= 50f) TacticalArt.EMERALD else if (pct >= 30f) TacticalArt.AMBER else TacticalArt.RED ) val stateText: String val stateColor: Color if (broken && worker.repairRemainingSec > 0f) { stateText = "Rusak, perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk" stateColor = TacticalArt.RED } else if (broken) { stateText = "Mesin rusak" stateColor = TacticalArt.RED } else if (andon == AndonState.NO_POWER_GRAY) { stateText = "Tanpa listrik" stateColor = TacticalArt.AMBER } else if (tired) { stateText = if (human) "Lelah, siklus +20%" else "Performa turun, siklus +20%" stateColor = TacticalArt.AMBER } else if (andon == AndonState.WARNING_YELLOW) { stateText = "Peringatan" stateColor = TacticalArt.AMBER } else { stateText = "Normal" stateColor = TacticalArt.EMERALD } workerState.style = stateStyle(stateColor) workerState.setText(stateText) repairButton.setText( if (broken && worker.repairRemainingSec > 0f) "Perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk" else "Perbaiki Manual" ) repairButton.setTone(if (broken) TacTone.RED else TacTone.NEUTRAL) repairButton.clickable = broken repairButton.setDimmed(!broken) } // ================================================================ layout private fun relayout() { val host = stage ?: return landscape = host.width >= host.height val panelW = if (landscape) { min(host.width * 0.46f, max(lh * 19f, min(host.width * 0.30f, 560f))) } else { min(host.width * 0.94f, 760f) } val edgePad = lh * 0.6f val accentPad = 6f val padLeft = edgePad + if (landscape) accentPad else 0f val padTop = edgePad + if (landscape) 0f else accentPad background = TacticalArt.slate( uiSkin, TacticalArt.PANEL_SOLID, TacticalArt.EDGE, TacticalArt.AMBER, if (landscape) TacEdge.LEFT else TacEdge.TOP, 10 ) pad(padTop, padLeft, edgePad, edgePad) contentWidth = max(panelW - padLeft - edgePad - 4f, 120f) val builtWorker = shownHasWorker if (builtWorker != null && abs(shownContentWidth - contentWidth) > 0.5f) buildBody(builtWorker) setWidth(panelW) invalidateHierarchy() validate() val maxH = if (landscape) host.height - topMargin - bottomMargin - lh * 0.4f else host.height * 0.62f setHeight(min(prefHeight, max(maxH, 120f))) invalidate() validate() if (landscape) { targetX = host.width - panelW - sideMargin targetY = host.height - topMargin - height if (targetY < bottomMargin) targetY = bottomMargin } else { targetX = (host.width - panelW) / 2f targetY = bottomMargin } setPosition(targetX, targetY) } // ================================================================ formatting + diagnosis private fun seconds(value: Float?): String = if (value == null) "N/A" else String.format(Locale.US, "%.2f s", value) private fun percent(value: Float?): String = if (value == null) "N/A" else String.format(Locale.US, "%.1f%%", value) private fun actualCycle(data: InspectorSnapshot): String { val standard = data.standardCycleSeconds val actual = data.actualCycleSeconds if (standard == null || actual == null || standard <= 0f) return seconds(actual) val deviation = (actual - standard) / standard * 100f return String.format(Locale.US, "%.2f s (%+.1f%%)", actual, deviation) } /** Short-term sigma level (with the conventional 1.5 sigma shift) from a defect rate in percent. */ private fun sigmaLevel(defectPercent: Float): Float? { val p = defectPercent / 100.0 if (p <= 0.0 || p >= 1.0) return null val q = if (p > 0.5) 1.0 - p else p val t = sqrt(-2.0 * ln(q)) val z = t - (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t) val signed = if (p > 0.5) -z else z return (signed + 1.5).toFloat() } private fun defectText(defect: Float?): String { if (defect == null) return "N/A" val sigma = sigmaLevel(defect) val base = String.format(Locale.US, "%.2f%%", defect) return if (sigma == null) "$base (>6 sigma)" else String.format(Locale.US, "%s (%.1f sigma)", base, sigma) } private fun diagnose(data: InspectorSnapshot): String { val measured = "Utilization ${percent(data.utilizationPercent)}, OEE ${percent(data.oeePercent)}." val reason = when (data.status) { InspectorStatus.BALANCED_GREEN -> "Seimbang: pasokan, proses, dan keluaran berjalan selaras." InspectorStatus.STARVED_YELLOW -> "Kekurangan bahan: periksa jalur masuk, arah konveyor, dan pasokan hulu." InspectorStatus.BOTTLENECK_RED -> "Bottleneck: stasiun ini menahan aliran atau keluarannya tersumbat. " + "Tambah mesin paralel atau bersihkan jalur berikutnya." InspectorStatus.NO_POWER_GRAY -> "Tanpa daya: sambungkan ke jaringan listrik atau tambah pembangkit." } return "$reason $measured" } private companion object { const val SLIDE_SECONDS = 0.22f const val REFRESH_SECONDS = 0.25f }
+        utilMeter.fraction = if (util != null) util / 100f else -1f
+        utilMeter.fillColor.set(TacticalArt.CYAN)
 
+        val oee = data.oeePercent
+        oeeMeter.text = "OEE ${percent(oee)}"
+        oeeMeter.fraction = if (oee != null) oee / 100f else -1f
+        oeeMeter.fillColor.set(
+            if (oee == null) TacticalArt.GRAY
+            else if (oee >= 85f) TacticalArt.EMERALD
+            else if (oee >= 60f) TacticalArt.AMBER
+            else TacticalArt.RED
+        )
+
+        diagnosisLabel.setText(data.diagnosis ?: diagnose(data))
+        if (hasWorker) refreshWorker(coord)
+        updateFooter(data.switchAction)
+        return true
+    }
+
+    private val stateStyles = HashMap<Color, Label.LabelStyle>()
+    private fun stateStyle(c: Color): Label.LabelStyle = stateStyles.getOrPut(c) {
+        Label.LabelStyle(font, Color(c))
+    }
+
+    private fun refreshWorker(coord: GridCoord) {
+        val worker = V3RuntimeState.workers[coord] ?: WorkerAssignment()
+        val andon = V3RuntimeState.andonByCoord[coord]
+        val broken = worker.isBroken || andon == AndonState.BROKEN_RED
+        val human = worker.type == WorkerType.HUMAN
+        val pct = worker.staminaPercent.coerceIn(0f, 100f)
+        val tired = V3RuntimeState.gameMode != GameMode.EASY && worker.staminaPercent < 30f
+
+        humanButton.setTone(if (human) TacTone.CYAN else TacTone.NEUTRAL)
+        robotButton.setTone(if (human) TacTone.NEUTRAL else TacTone.AMBER)
+
+        workerMeter.text = (if (human) "Stamina " else "Uptime ") + "${pct.roundToInt()}%"
+        workerMeter.fraction = pct / 100f
+        workerMeter.fillColor.set(
+            if (pct >= 50f) TacticalArt.EMERALD
+            else if (pct >= 30f) TacticalArt.AMBER
+            else TacticalArt.RED
+        )
+
+        val stateText: String
+        val stateColor: Color
+        if (broken && worker.repairRemainingSec > 0f) {
+            stateText = "Rusak, perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk"
+            stateColor = TacticalArt.RED
+        } else if (broken) {
+            stateText = "Mesin rusak"
+            stateColor = TacticalArt.RED
+        } else if (andon == AndonState.NO_POWER_GRAY) {
+            stateText = "Tanpa listrik"
+            stateColor = TacticalArt.AMBER
+        } else if (tired) {
+            stateText = if (human) "Lelah, siklus +20%" else "Performa turun, siklus +20%"
+            stateColor = TacticalArt.AMBER
+        } else if (andon == AndonState.WARNING_YELLOW) {
+            stateText = "Peringatan"
+            stateColor = TacticalArt.AMBER
+        } else {
+            stateText = "Normal"
+            stateColor = TacticalArt.EMERALD
+        }
+        workerState.style = stateStyle(stateColor)
+        workerState.setText(stateText)
+
+        repairButton.setText(
+            if (broken && worker.repairRemainingSec > 0f) "Perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk"
+            else "Perbaiki Manual"
+        )
+        repairButton.setTone(if (broken) TacTone.RED else TacTone.NEUTRAL)
+        repairButton.clickable = broken
+        repairButton.setDimmed(!broken)
+    }
+
+    // ================================================================ layout
+
+    private fun relayout() {
+        val host = stage ?: return
+        landscape = host.width >= host.height
+        val panelW = if (landscape) {
+            min(host.width * 0.46f, max(lh * 19f, min(host.width * 0.30f, 560f)))
+        } else {
+            min(host.width * 0.94f, 760f)
+        }
+        val edgePad = lh * 0.6f
+        val accentPad = 6f
+        val padLeft = edgePad + if (landscape) accentPad else 0f
+        val padTop = edgePad + if (landscape) 0f else accentPad
+        background = TacticalArt.slate(
+            uiSkin,
+            TacticalArt.PANEL_SOLID,
+            TacticalArt.EDGE,
+            TacticalArt.AMBER,
+            if (landscape) TacEdge.LEFT else TacEdge.TOP,
+            10
+        )
+        pad(padTop, padLeft, edgePad, edgePad)
+        contentWidth = max(panelW - padLeft - edgePad - 4f, 120f)
+        val builtWorker = shownHasWorker
+        if (builtWorker != null && abs(shownContentWidth - contentWidth) > 0.5f) buildBody(builtWorker)
+        setWidth(panelW)
+        invalidateHierarchy()
+        validate()
+        val maxH = if (landscape) host.height - topMargin - bottomMargin - lh * 0.4f else host.height * 0.62f
+        setHeight(min(prefHeight, max(maxH, 120f)))
+        invalidate()
+        validate()
+        if (landscape) {
+            targetX = host.width - panelW - sideMargin
+            targetY = host.height - topMargin - height
+            if (targetY < bottomMargin) targetY = bottomMargin
+        } else {
+            targetX = (host.width - panelW) / 2f
+            targetY = bottomMargin
+        }
+        setPosition(targetX, targetY)
+    }
+
+    // ================================================================ formatting + diagnosis
+
+    private fun seconds(value: Float?): String =
+        if (value == null) "N/A" else String.format(Locale.US, "%.2f s", value)
+
+    private fun percent(value: Float?): String =
+        if (value == null) "N/A" else String.format(Locale.US, "%.1f%%", value)
+
+    private fun actualCycle(data: InspectorSnapshot): String {
+        val standard = data.standardCycleSeconds
+        val actual = data.actualCycleSeconds
+        if (standard == null || actual == null || standard <= 0f) return seconds(actual)
+        val deviation = (actual - standard) / standard * 100f
+        return String.format(Locale.US, "%.2f s (%+.1f%%)", actual, deviation)
+    }
+
+    /** Short-term sigma level (with the conventional 1.5 sigma shift) from a defect rate in percent. */
+    private fun sigmaLevel(defectPercent: Float): Float? {
+        val p = defectPercent / 100.0
+        if (p <= 0.0 || p >= 1.0) return null
+        val q = if (p > 0.5) 1.0 - p else p
+        val t = sqrt(-2.0 * ln(q))
+        val z = t - (2.515517 + 0.802853 * t + 0.010328 * t * t) /
+            (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t)
+        val signed = if (p > 0.5) -z else z
+        return (signed + 1.5).toFloat()
+    }
+
+    private fun defectText(defect: Float?): String {
+        if (defect == null) return "N/A"
+        val sigma = sigmaLevel(defect)
+        val base = String.format(Locale.US, "%.2f%%", defect)
+        return if (sigma == null) "$base (>6 sigma)" else String.format(Locale.US, "%s (%.1f sigma)", base, sigma)
+    }
+
+    private fun diagnose(data: InspectorSnapshot): String {
+        val measured = "Utilization ${percent(data.utilizationPercent)}, OEE ${percent(data.oeePercent)}."
+        val reason = when (data.status) {
+            InspectorStatus.BALANCED_GREEN -> "Seimbang: pasokan, proses, dan keluaran berjalan selaras."
+            InspectorStatus.STARVED_YELLOW -> "Kekurangan bahan: periksa jalur masuk, arah konveyor, dan pasokan hulu."
+            InspectorStatus.BOTTLENECK_RED -> "Bottleneck: stasiun ini menahan aliran atau keluarannya tersumbat. " +
+                "Tambah mesin paralel atau bersihkan jalur berikutnya."
+            InspectorStatus.NO_POWER_GRAY -> "Tanpa daya: sambungkan ke jaringan listrik atau tambah pembangkit."
+        }
+        return "$reason $measured"
+    }
+
+    private companion object {
+        const val SLIDE_SECONDS = 0.22f
+        const val REFRESH_SECONDS = 0.25f
+    }
 }

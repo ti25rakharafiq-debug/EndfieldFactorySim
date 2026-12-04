@@ -96,7 +96,7 @@ class V4PbrWorldRenderer(
         /** Only these get a ground Andon beacon + a worker. Utility / Storage / Belts never do. */
         private val PRODUCTION_TYPES: Set<MachineType> = EnumSet.of(
             MachineType.CRUSHER, MachineType.SMELTER, MachineType.MOLDING_MACHINE,
-            MachineType.CHEMICAL_MIXER, MachineType.ASSEMBLER, MachineType.PACKAGER,
+            MachineType.CHEMICAL_MIXER, MachineType.ASSEMBLER,
             MachineType.QC_STATION, MachineType.INCINERATOR
         )
     }
@@ -115,7 +115,7 @@ class V4PbrWorldRenderer(
     private val realistic = V3RealisticModels(modelFactory)
     private val sceneManager = SceneManager(
         PBRShaderProvider.createDefault(MAX_BONES),
-        PBRDepthShaderProvider.createDefault(MAX_BONES)
+        PBRDepthShaderProvider(com.badlogic.gdx.graphics.g3d.shaders.DepthShader.Config().apply { numBones = MAX_BONES })
     )
     private val sun = DirectionalShadowLight(SHADOW_MAP, SHADOW_MAP, 40f, 40f, 0.1f, 90f)
     private var brdfLut: Texture? = null
@@ -699,7 +699,7 @@ class V4PbrWorldRenderer(
     private fun due(acc: FloatArray, i: Int, rate: Float, delta: Float): Int {
         acc[i] += rate * delta
         val n = acc[i].toInt()
-        acc[i] -= n
+        acc[i] -= n.toFloat()
         return n.coerceAtMost(3)
     }
 
