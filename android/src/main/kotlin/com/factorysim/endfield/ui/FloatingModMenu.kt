@@ -1,124 +1,112 @@
 package com.factorysim.endfield.ui
 
-import com.badlogic.gdx.graphics.Color
-import com.badlogic.gdx.graphics.Pixmap
-import com.badlogic.gdx.graphics.Texture
-import com.badlogic.gdx.graphics.g2d.BitmapFont
-import com.badlogic.gdx.graphics.g2d.TextureRegion
+import com.badlogic.gdx.scenes.scene2d.Actor
 import com.badlogic.gdx.scenes.scene2d.InputEvent
 import com.badlogic.gdx.scenes.scene2d.InputListener
 import com.badlogic.gdx.scenes.scene2d.Stage
 import com.badlogic.gdx.scenes.scene2d.Touchable
 import com.badlogic.gdx.scenes.scene2d.ui.Label
+import com.badlogic.gdx.scenes.scene2d.ui.Skin
 import com.badlogic.gdx.scenes.scene2d.ui.Table
-import com.badlogic.gdx.scenes.scene2d.utils.ClickListener
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton
+import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable
-import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable
 import com.badlogic.gdx.utils.Align
 import com.badlogic.gdx.utils.Disposable
 import com.factorysim.endfield.core.*
 import kotlin.math.abs
 
-class FloatingModMenu(private val stage: Stage) : Disposable {
-
-    private val neonGreen = Color(0.10f, 0.92f, 0.38f, 1f)
-    private val offGray = Color(0.20f, 0.21f, 0.24f, 1f)
-    private val panelDark = Color(0.03f, 0.04f, 0.08f, 0.95f)
-    private val neonCyan = Color(0.00f, 0.88f, 1.00f, 1f)
-    private val toggleIdle = Color(0.05f, 0.07f, 0.12f, 0.92f)
-    private val execIdle = Color(0.08f, 0.16f, 0.24f, 1f)
-    private val execActive = Color(1.00f, 0.58f, 0.10f, 1f)
-    private val textOnBright = Color(0.02f, 0.05f, 0.03f, 1f)
-    private val textOnDark = Color(0.78f, 0.80f, 0.84f, 1f)
-
-    private val whitePixel: Texture = run {
-        val pm = Pixmap(2, 2, Pixmap.Format.RGBA8888)
-        pm.setColor(Color.WHITE)
-        pm.fill()
-        val tex = Texture(pm)
-        pm.dispose()
-        tex
-    }
-    private val whiteDrawable = TextureRegionDrawable(TextureRegion(whitePixel))
-
-    private val font: BitmapFont = BitmapFont().apply {
-        data.setScale(1.5f)
-        region.texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
-    }
-    private val labelStyle: Label.LabelStyle = Label.LabelStyle().also { it.font = font }
-
-    private class ToggleSpec(name: String) {
-        val on: String = "$name [ON]"
-        val off: String = "$name [OFF]"
-    }
-
-    private val storageSpec = ToggleSpec("Unlimited Storage")
-    private val cycleSpec = ToggleSpec("Zero Cycle Time")
-    private val powerSpec = ToggleSpec("Infinite Power")
+/** Draggable Liquid Glass [MOD] pill that opens the cheat panel. */
+class FloatingModMenu(
+    private val hostStage: Stage,
+    private val uiSkin: Skin
+) : Disposable {
 
     private val speedSteps = floatArrayOf(1f, 2f, 5f, 10f)
-    private val speedTexts = arrayOf("Sim Speed [1x]", "Sim Speed [2x]", "Sim Speed [5x]", "Sim Speed [10x]")
+    private val speedLabels = arrayOf("1x", "2x", "5x", "10x")
 
     private var expanded = false
     private var userMoved = false
 
-    private val topInset = 112f
-    private val sideMargin = 16f
+    private val modPill = Table()
+    private val modLabel = Label("MOD", uiSkin, "ink")
+    private val panelRoot = Table()
 
-    private fun tinted(c: Color): Drawable = whiteDrawable.tint(c)
+    private val storageButton = toggleButton()
+    private val cycleButton = toggleButton()
+    private val powerButton = toggleButton()
+    private val speedButton = toggleButton()
+    private val jamButton = TextButton("Clear Belt Jams", uiSkin, "pill-peach")
 
-    private inner class NeonButton(
-        initialText: String,
-        private val activeBg: Drawable,
-        private val inactiveBg: Drawable,
-        private val activeText: Color,
-        private val inactiveText: Color
-    ) : Table() {
-        private val label = Label(initialText, labelStyle)
-        private var currentText = initialText
-        var onClick: () -> Unit = {}
+    private val lavenderPill: Drawable = uiSkin.get("pill-lavender", Drawable::class.java)
+    private val sagePill: Drawable = uiSkin.get("pill-sage", Drawable::class.java)
 
-        init {
-            touchable = Touchable.enabled
-            label.setAlignment(Align.center)
-            add(label).expand().center()
-            background = inactiveBg
-            label.color.set(inactiveText)
-            addListener(object : ClickListener() {
-                override fun clicked(event: InputEvent?, x: Float, y: Float) {
-                    onClick()
-                }
-            })
-        }
+    val isExpanded: Boolean
+        get() = expanded
 
-        fun setLabelText(text: String) {
-            if (text != currentText) {
-                currentText = text
-                label.setText(text)
-            }
-        }
+    init {
+        modPill.background = lavenderPill
+        modPill.touchable = Touchable.enabled
+        modPill.add(modLabel).expand().center()
+        modPill.setSize(PILL_W, PILL_H)
+        modPill.addListener(DragListener())
 
-        fun setActive(active: Boolean) {
-            background = if (active) activeBg else inactiveBg
-            label.color.set(if (active) activeText else inactiveText)
-        }
+        storageButton.addListener(onChange {
+            CheatFlags.unlimitedStorage = !CheatFlags.unlimitedStorage
+            refreshStates()
+        })
+        cycleButton.addListener(onChange {
+            CheatFlags.zeroCycleTime = !CheatFlags.zeroCycleTime
+            refreshStates()
+        })
+        powerButton.addListener(onChange {
+            CheatFlags.infinitePower = !CheatFlags.infinitePower
+            refreshStates()
+        })
+        speedButton.addListener(onChange {
+            cycleSpeed()
+            refreshStates()
+        })
+        jamButton.setProgrammaticChangeEvents(false)
+        jamButton.addListener(onChange {
+            CheatFlags.autoBalanceTrigger = true
+            jamButton.isChecked = false
+        })
+
+        val title = Label("MENU MOD", uiSkin, "title")
+        title.setAlignment(Align.center)
+
+        panelRoot.background = uiSkin.get("panel-strong", Drawable::class.java)
+        panelRoot.touchable = Touchable.enabled
+        panelRoot.add(title).width(BTN_W).padBottom(8f).row()
+        panelRoot.add(storageButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(cycleButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(powerButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(speedButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(jamButton).size(BTN_W, BTN_H)
+        panelRoot.addListener(object : InputListener() {
+            override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean = true
+        })
+        panelRoot.pack()
+        panelRoot.isVisible = false
+
+        hostStage.addActor(panelRoot)
+        hostStage.addActor(modPill)
+
+        anchorTopLeft()
+        refreshStates()
+        syncPanel()
     }
 
-    private fun newToggleButton(): NeonButton =
-        NeonButton("", tinted(neonGreen), tinted(offGray), textOnBright, textOnDark)
+    private fun toggleButton(): TextButton {
+        val button = TextButton("", uiSkin, "toggle")
+        button.setProgrammaticChangeEvents(false)
+        return button
+    }
 
-    private val modToggle = NeonButton("[MOD]", tinted(neonCyan), tinted(toggleIdle), textOnBright, neonCyan)
-
-    private val storageButton = newToggleButton()
-    private val cycleButton = newToggleButton()
-    private val powerButton = newToggleButton()
-    private val speedButton = newToggleButton()
-    private val jamButton = NeonButton("Clear Belt Jams [EXEC]", tinted(execActive), tinted(execIdle), textOnBright, neonCyan)
-
-    private val panelRoot = object : Table() {
-        override fun act(delta: Float) {
-            super.act(delta)
-            if (isVisible) refreshStates()
+    private fun onChange(action: () -> Unit): ChangeListener = object : ChangeListener() {
+        override fun changed(event: ChangeListener.ChangeEvent?, actor: Actor?) {
+            action()
         }
     }
 
@@ -145,7 +133,7 @@ class FloatingModMenu(private val stage: Stage) : Disposable {
                 if (abs(event.stageX - downStageX) < 14f && abs(event.stageY - downStageY) < 14f) return
                 dragged = true
             }
-            modToggle.moveBy(x - grabX, y - grabY)
+            modPill.moveBy(x - grabX, y - grabY)
             userMoved = true
             clampToStage()
             syncPanel()
@@ -156,112 +144,58 @@ class FloatingModMenu(private val stage: Stage) : Disposable {
         }
     }
 
-    val isExpanded: Boolean
-        get() = expanded
-
-    init {
-        storageButton.onClick = { CheatFlags.unlimitedStorage = !CheatFlags.unlimitedStorage; refreshStates() }
-        cycleButton.onClick = { CheatFlags.zeroCycleTime = !CheatFlags.zeroCycleTime; refreshStates() }
-        powerButton.onClick = { CheatFlags.infinitePower = !CheatFlags.infinitePower; refreshStates() }
-        speedButton.onClick = { cycleSpeed(); refreshStates() }
-        jamButton.onClick = { CheatFlags.autoBalanceTrigger = true; refreshStates() }
-
-        val title = Label("// MOD MENU //", labelStyle)
-        title.color.set(neonCyan)
-        title.setAlignment(Align.center)
-
-        val inner = Table()
-        inner.background = tinted(panelDark)
-        inner.pad(14f)
-        inner.add(title).width(380f).padBottom(10f).row()
-        inner.add(storageButton).width(380f).height(60f).padBottom(8f).row()
-        inner.add(cycleButton).width(380f).height(60f).padBottom(8f).row()
-        inner.add(powerButton).width(380f).height(60f).padBottom(8f).row()
-        inner.add(speedButton).width(380f).height(60f).padBottom(8f).row()
-        inner.add(jamButton).width(380f).height(60f).row()
-
-        panelRoot.touchable = Touchable.enabled
-        panelRoot.background = tinted(neonCyan)
-        panelRoot.pad(2f)
-        panelRoot.add(inner)
-        panelRoot.pack()
-        panelRoot.isVisible = false
-        panelRoot.addListener(object : InputListener() {
-            override fun touchDown(event: InputEvent, x: Float, y: Float, pointer: Int, button: Int): Boolean = true
-        })
-
-        modToggle.setSize(120f, 60f)
-        modToggle.addListener(DragListener())
-
-        stage.addActor(panelRoot)
-        stage.addActor(modToggle)
-
-        anchorTopLeft()
-        refreshStates()
-        syncPanel()
-    }
-
     private fun cycleSpeed() {
         val current = CheatFlags.simSpeedMultiplier
-        var index = -1
-        for (i in speedSteps.indices) {
-            if (abs(speedSteps[i] - current) < 0.01f) {
-                index = i
-                break
-            }
-        }
+        val index = speedSteps.indexOfFirst { abs(it - current) < 0.01f }
         CheatFlags.simSpeedMultiplier = speedSteps[(index + 1) % speedSteps.size]
     }
 
-    private fun applyToggle(button: NeonButton, spec: ToggleSpec, on: Boolean) {
-        button.setLabelText(if (on) spec.on else spec.off)
-        button.setActive(on)
+    private fun applyToggle(button: TextButton, name: String, on: Boolean) {
+        button.setText(if (on) "$name [ON]" else "$name [OFF]")
+        button.isChecked = on
     }
 
     private fun refreshStates() {
-        applyToggle(storageButton, storageSpec, CheatFlags.unlimitedStorage)
-        applyToggle(cycleButton, cycleSpec, CheatFlags.zeroCycleTime)
-        applyToggle(powerButton, powerSpec, CheatFlags.infinitePower)
+        applyToggle(storageButton, "Unlimited Storage", CheatFlags.unlimitedStorage)
+        applyToggle(cycleButton, "Zero Cycle Time", CheatFlags.zeroCycleTime)
+        applyToggle(powerButton, "Infinite Power", CheatFlags.infinitePower)
 
         val speed = CheatFlags.simSpeedMultiplier
-        var speedIndex = -1
-        for (i in speedSteps.indices) {
-            if (abs(speedSteps[i] - speed) < 0.01f) {
-                speedIndex = i
-                break
-            }
-        }
-        speedButton.setLabelText(if (speedIndex >= 0) speedTexts[speedIndex] else "Sim Speed [custom]")
-        speedButton.setActive(speed > 1.001f)
+        val index = speedSteps.indexOfFirst { abs(it - speed) < 0.01f }
+        speedButton.setText(if (index >= 0) "Sim Speed [${speedLabels[index]}]" else "Sim Speed [custom]")
+        speedButton.isChecked = speed > 1.001f
 
-        jamButton.setActive(CheatFlags.autoBalanceTrigger)
-        modToggle.setActive(expanded)
+        modPill.background = if (expanded) sagePill else lavenderPill
     }
 
     fun setExpanded(value: Boolean) {
         expanded = value
         panelRoot.isVisible = value
         refreshStates()
-        if (value) syncPanel()
+        if (value) {
+            panelRoot.toFront()
+            modPill.toFront()
+            syncPanel()
+        }
     }
 
     private fun anchorTopLeft() {
-        modToggle.setPosition(sideMargin, stage.height - topInset - modToggle.height)
+        modPill.setPosition(SIDE_MARGIN, hostStage.height - TOP_INSET - modPill.height)
     }
 
     private fun clampToStage() {
-        val maxX = maxOf(0f, stage.width - modToggle.width)
-        val maxY = maxOf(0f, stage.height - modToggle.height)
-        modToggle.setPosition(modToggle.x.coerceIn(0f, maxX), modToggle.y.coerceIn(0f, maxY))
+        val maxX = maxOf(0f, hostStage.width - modPill.width)
+        val maxY = maxOf(0f, hostStage.height - modPill.height)
+        modPill.setPosition(modPill.x.coerceIn(0f, maxX), modPill.y.coerceIn(0f, maxY))
     }
 
     private fun syncPanel() {
-        val maxX = maxOf(4f, stage.width - panelRoot.width - 4f)
-        val px = modToggle.x.coerceIn(4f, maxX)
-        var py = modToggle.y - panelRoot.height - 8f
+        val maxX = maxOf(4f, hostStage.width - panelRoot.width - 4f)
+        val px = modPill.x.coerceIn(4f, maxX)
+        var py = modPill.y - panelRoot.height - 4f
         if (py < 4f) {
-            val above = modToggle.y + modToggle.height + 8f
-            val maxY = maxOf(4f, stage.height - panelRoot.height - 4f)
+            val above = modPill.y + modPill.height + 4f
+            val maxY = maxOf(4f, hostStage.height - panelRoot.height - 4f)
             py = above.coerceAtMost(maxY)
         }
         panelRoot.setPosition(px, py)
@@ -274,8 +208,15 @@ class FloatingModMenu(private val stage: Stage) : Disposable {
 
     override fun dispose() {
         panelRoot.remove()
-        modToggle.remove()
-        whitePixel.dispose()
-        font.dispose()
+        modPill.remove()
+    }
+
+    private companion object {
+        const val PILL_W = 112f
+        const val PILL_H = 64f
+        const val BTN_W = 340f
+        const val BTN_H = 64f
+        const val SIDE_MARGIN = 8f
+        const val TOP_INSET = 84f
     }
 }

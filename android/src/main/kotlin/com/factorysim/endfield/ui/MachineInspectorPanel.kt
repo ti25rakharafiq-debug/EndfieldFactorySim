@@ -6,6 +6,8 @@ import com.badlogic.gdx.scenes.scene2d.InputEvent
 import com.badlogic.gdx.scenes.scene2d.InputListener
 import com.badlogic.gdx.scenes.scene2d.Touchable
 import com.badlogic.gdx.scenes.scene2d.actions.Actions
+import com.badlogic.gdx.scenes.scene2d.ui.Cell
+import com.badlogic.gdx.scenes.scene2d.ui.Image
 import com.badlogic.gdx.scenes.scene2d.ui.Label
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
 import com.badlogic.gdx.scenes.scene2d.ui.Skin
@@ -17,17 +19,17 @@ import com.badlogic.gdx.utils.Align
 import com.factorysim.endfield.world.GridCoord
 import java.util.Locale
 
-enum class InspectorStatus(val styleName: String) {
-    BALANCED_GREEN("badge-green"),
-    STARVED_YELLOW("badge-yellow"),
-    BOTTLENECK_RED("badge-red"),
-    NO_POWER_GRAY("badge-gray")
+enum class InspectorStatus(val styleName: String, val label: String) {
+    BALANCED_GREEN("badge-green", "Seimbang"),
+    STARVED_YELLOW("badge-yellow", "Kekurangan Bahan"),
+    BOTTLENECK_RED("badge-red", "Bottleneck"),
+    NO_POWER_GRAY("badge-gray", "Tanpa Daya")
 }
 
 enum class InspectorSwitch(val caption: String) {
     NONE(""),
-    RECIPE("SWITCH RECIPE"),
-    RAW_MATERIAL("SWITCH RAW MATERIAL")
+    RECIPE("Ganti Resep"),
+    RAW_MATERIAL("Ganti Bahan")
 }
 
 data class InspectorSnapshot(
@@ -43,6 +45,7 @@ data class InspectorSnapshot(
     val diagnosis: String? = null
 )
 
+/** Liquid Glass bottom sheet with the Industrial Engineering metrics of one machine or belt. */
 class MachineInspectorPanel(
     private val uiSkin: Skin,
     private val onClose: () -> Unit = {}
@@ -54,25 +57,26 @@ class MachineInspectorPanel(
     private var provider: (() -> InspectorSnapshot?)? = null
     private var switchHandler: () -> Unit = {}
     private var shownSwitch: InspectorSwitch? = null
+    private var shownStatus: InspectorStatus? = null
     private var refreshTimer = 0f
 
     private val titleLabel = Label("", uiSkin, "title")
     private val badgeLabel = Label("", uiSkin, "badge-gray")
-    private val coordValue = Label("", uiSkin)
-    private val standardValue = Label("", uiSkin)
-    private val actualValue = Label("", uiSkin)
-    private val motionValue = Label("", uiSkin)
-    private val utilizationValue = Label("", uiSkin)
-    private val oeeValue = Label("", uiSkin)
-    private val diagnosisLabel = Label("", uiSkin)
-    private val switchButton = TextButton("", uiSkin)
-    private val closeButton = TextButton("CLOSE", uiSkin)
+    private val coordValue = Label("", uiSkin, "small")
+    private val standardValue = Label("", uiSkin, "small")
+    private val actualValue = Label("", uiSkin, "small")
+    private val motionValue = Label("", uiSkin, "small")
+    private val utilizationValue = Label("", uiSkin, "small")
+    private val oeeValue = Label("", uiSkin, "small")
+    private val diagnosisLabel = Label("", uiSkin, "small")
+    private val switchButton = TextButton("", uiSkin, "pill-lavender")
+    private val closeButton = TextButton("Tutup", uiSkin, "pill-coral")
     private val body = Table()
     private val footer = Table()
-    private val diagnosisCell: com.badlogic.gdx.scenes.scene2d.ui.Cell<Label>
+    private val diagnosisCell: Cell<Label>
 
     init {
-        background = uiSkin.get("panel", Drawable::class.java)
+        background = uiSkin.get("panel-strong", Drawable::class.java)
         touchable = Touchable.enabled
         isVisible = false
         addListener(object : InputListener() {
@@ -86,22 +90,25 @@ class MachineInspectorPanel(
 
         val header = Table()
         header.add(titleLabel).expandX().fillX().minWidth(0f).padRight(12f)
-        header.add(badgeLabel)
+        header.add(badgeLabel).height(36f)
 
-        addMetric("Grid Coordinate", coordValue)
-        addMetric("Standard Cycle Time", standardValue)
-        addMetric("Actual Cycle Time", actualValue)
+        addMetric("Koordinat Kotak", coordValue)
+        addMetric("Standard Cycle", standardValue)
+        addMetric("Actual Cycle", actualValue)
         addMetric("Motion Transfer Time", motionValue)
-        addMetric("Utilization Rate", utilizationValue)
-        addMetric("OEE Score", oeeValue)
-        body.add(Label("Diagnosis", uiSkin, "title")).colspan(2).left().padTop(12f).row()
+        addMetric("Utilization", utilizationValue)
+        addMetric("OEE", oeeValue)
+        body.add(Label("Diagnosis", uiSkin, "default")).colspan(2).left().padTop(10f).padBottom(2f).row()
         diagnosisCell = body.add(diagnosisLabel).colspan(2).left()
 
         val scroll = ScrollPane(body, uiSkin)
         scroll.setScrollingDisabled(true, false)
         scroll.setOverscroll(false, false)
 
-        add(header).growX().padBottom(10f).row()
+        val divider = uiSkin.get("divider", Drawable::class.java)
+
+        add(header).growX().padBottom(8f).row()
+        add(Image(divider)).growX().height(2f).padBottom(8f).row()
         add(scroll).grow().minHeight(0f).row()
         add(footer).growX().padTop(10f)
 
@@ -116,6 +123,7 @@ class MachineInspectorPanel(
         this.provider = provider
         switchHandler = onSwitch
         shownSwitch = null
+        shownStatus = null
         refreshTimer = 0f
         isOpen = true
         clearActions()
@@ -161,8 +169,11 @@ class MachineInspectorPanel(
             return false
         }
         titleLabel.setText(data.machineName)
-        badgeLabel.setStyle(uiSkin.get(data.status.styleName, Label.LabelStyle::class.java))
-        badgeLabel.setText(data.status.name)
+        if (shownStatus != data.status) {
+            shownStatus = data.status
+            badgeLabel.setStyle(uiSkin.get(data.status.styleName, Label.LabelStyle::class.java))
+        }
+        badgeLabel.setText(data.status.label)
         coordValue.setText("(${data.coord.x}, ${data.coord.z})")
         standardValue.setText(seconds(data.standardCycleSeconds))
         actualValue.setText(actualCycle(data))
@@ -180,7 +191,7 @@ class MachineInspectorPanel(
         footer.clearChildren()
         if (action != InspectorSwitch.NONE) {
             switchButton.setText(action.caption)
-            footer.add(switchButton).height(BUTTON_HEIGHT).growX().padRight(10f)
+            footer.add(switchButton).height(BUTTON_HEIGHT).growX().padRight(6f)
         }
         footer.add(closeButton).height(BUTTON_HEIGHT).growX()
     }
@@ -188,11 +199,11 @@ class MachineInspectorPanel(
     private fun relayout() {
         val host = stage ?: return
         val panelWidth = minOf(host.width * 0.94f, MAX_WIDTH)
-        diagnosisCell.width(maxOf(panelWidth - 48f, 100f))
+        diagnosisCell.width(maxOf(panelWidth - 76f, 100f))
         diagnosisLabel.invalidateHierarchy()
         setWidth(panelWidth)
         validate()
-        val maxHeight = maxOf(host.height - BOTTOM_MARGIN * 2f, 100f)
+        val maxHeight = maxOf(host.height - 120f, 100f)
         setHeight(minOf(prefHeight, maxHeight))
         invalidate()
         setPosition((host.width - panelWidth) / 2f, BOTTOM_MARGIN)
@@ -223,14 +234,14 @@ class MachineInspectorPanel(
         val measured = "Utilization ${percent(data.utilizationPercent)}, OEE ${percent(data.oeePercent)}."
         val reason = when (data.status) {
             InspectorStatus.BALANCED_GREEN ->
-                "Balanced: input supply, processing and output flow are keeping pace."
+                "Seimbang: pasokan, proses, dan keluaran berjalan selaras."
             InspectorStatus.STARVED_YELLOW ->
-                "Starved: waiting for input. Check upstream supply, conveyor direction and feeder capacity."
+                "Kekurangan bahan: periksa jalur masuk, arah konveyor, dan pasokan hulu."
             InspectorStatus.BOTTLENECK_RED ->
-                "Bottleneck: this station limits line flow or its output is blocked. " +
-                    "Add parallel capacity or clear the downstream path."
+                "Bottleneck: stasiun ini menahan aliran atau keluarannya tersumbat. " +
+                    "Tambah mesin paralel atau bersihkan jalur berikutnya."
             InspectorStatus.NO_POWER_GRAY ->
-                "No power: consumption cannot be met. Add generation or reduce load."
+                "Tanpa daya: sambungkan ke jaringan listrik atau tambah pembangkit."
         }
         return "$reason $measured"
     }
@@ -243,8 +254,8 @@ class MachineInspectorPanel(
 
     private companion object {
         const val MAX_WIDTH = 760f
-        const val BOTTOM_MARGIN = 110f
-        const val BUTTON_HEIGHT = 76f
+        const val BOTTOM_MARGIN = 8f
+        const val BUTTON_HEIGHT = 64f
         const val SLIDE_SECONDS = 0.22f
         const val REFRESH_SECONDS = 0.25f
     }
