@@ -84,15 +84,6 @@ class FactoryGameMain : ApplicationAdapter() {
     /** Belt item ids that already went through the Six Sigma roll. */
     private val inspectedItemIds = HashSet<Long>()
 
-    // One-minute history window (simulation time).
-    private var nextSampleAtSec = SAMPLE_PERIOD_SEC
-    private var minuteMark = 0
-    private var windowWaste = 0f
-    private var windowPowerKwSec = 0f
-    private var windowSec = 0f
-    private var windowStartGood = 0
-    private var windowStartDefect = 0
-
     private class MachineSnapshot(
         val machine: MachineEntity,
         val progress: Float,
@@ -184,6 +175,7 @@ class FactoryGameMain : ApplicationAdapter() {
         }
 
         analyticsPanel = AnalyticsVsmPanel(skin)
+        qualitySystem.onMinuteSample = { sample -> analyticsPanel.recordMinuteSample(sample) }
         wireHud()
 
         hud.attachTo(stage)
@@ -424,9 +416,6 @@ class FactoryGameMain : ApplicationAdapter() {
         V3RuntimeState.masterVolume = volume
 
         inspectedItemIds.clear()
-        minuteMark = 0
-        nextSampleAtSec = simulationEngine.elapsedSimSeconds + SAMPLE_PERIOD_SEC
-        resetSampleWindow()
     }
 
     private fun forgetTile(coord: GridCoord) {
@@ -539,7 +528,6 @@ class FactoryGameMain : ApplicationAdapter() {
                 (!s.crafting && !machine.isCrafting && machine.inputTotal() < s.inputTotal)
         if (completed && RecipeRegistry.getRecipesFor(machine.type).isNotEmpty()) {
             qualitySystem.registerMachineWaste(machine.coord, SOLID_WASTE_PER_CYCLE, LIQUID_WASTE_PER_CYCLE)
-            windowWaste += SOLID_WASTE_PER_CYCLE + LIQUID_WASTE_PER_CYCLE
         }
     }
 
@@ -612,39 +600,6 @@ class FactoryGameMain : ApplicationAdapter() {
         inspectedItemIds.retainAll(liveIds)
         val liveShortIds = liveIds.mapTo(HashSet<Int>()) { it.toInt() }
         V3RuntimeState.defectItemIds.retainAll(liveShortIds)
-    }
-
-    private fun recordHistory(simDelta: Float) {
-        windowSec += simDelta
-        windowPowerKwSec += simulationEngine.totalPowerConsumedKw * simDelta
-        if (simulationEngine.elapsedSimSeconds < nextSampleAtSec || windowSec <= 0f) return
-
-        val good = (V3RuntimeState.totalGoodItems - windowStartGood).coerceAtLeast(0)
-        val reject = (V3RuntimeState.totalDefectItems - windowStartDefect).coerceAtLeast(0)
-        val total = good + reject
-        val perMinute = SAMPLE_PERIOD_SEC / windowSec
-        minuteMark++
-        val sample = HistoricalSample(
-            minuteMark = minuteMark,
-            outputPerMin = simulationEngine.totalThroughputPerMin,
-            powerKw = windowPowerKwSec / windowSec,
-            wastePerMin = windowWaste * perMinute,
-            defectRatePercent = if (total > 0) reject * 100f / total else 0f,
-            goodFlow = good * perMinute,
-            rejectFlow = reject * perMinute
-        )
-        analyticsPanel.recordMinuteSample(sample)
-
-        nextSampleAtSec = simulationEngine.elapsedSimSeconds + SAMPLE_PERIOD_SEC
-        resetSampleWindow()
-    }
-
-    private fun resetSampleWindow() {
-        windowWaste = 0f
-        windowPowerKwSec = 0f
-        windowSec = 0f
-        windowStartGood = V3RuntimeState.totalGoodItems
-        windowStartDefect = V3RuntimeState.totalDefectItems
     }
 
     // ------------------------------------------------------------------ world interaction
@@ -970,19 +925,16 @@ class FactoryGameMain : ApplicationAdapter() {
         runSimulation(delta, speed)
         refreshRuntimeState(delta)
 
-        // 3. One-minute history
-        recordHistory(simDelta)
-
-        // 4. 3D world. The V4 renderer clears the screen and draws machines, ground Andon
+        // 3. 3D world. The V4 renderer clears the screen and draws machines, ground Andon
         //    beacons and workers itself.
         worldRenderer.render(delta, grid.getAllMachines(), grid.getAllLogistics(), renderTimeSec)
 
         environmentRenderer.updateAndRender(delta, cameraController.camera, grid)
 
-        // 5. Audio
+        // 4. Audio
         audioEngine.update(delta, cameraController.camera.position, grid)
 
-        // 6. Off-screen 3D preview must be drawn before the stage batch begins.
+        // 5. Off-screen 3D preview must be drawn before the stage batch begins.
         hud.renderPreview(delta)
 
         stage.act(delta)
@@ -1011,8 +963,6 @@ class FactoryGameMain : ApplicationAdapter() {
 
     private companion object {
         const val TAG = "FactoryGameMain"
-        const val SAMPLE_PERIOD_SEC = 60f
-        const val MAX_HISTORY = 240
         const val MAX_SLICES = 240
         const val STATE_REFRESH_SEC = 0.2f
         const val QC_INTERCEPT_PROGRESS = 0.75f
