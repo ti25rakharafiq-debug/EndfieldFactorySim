@@ -376,7 +376,10 @@ class V4PbrWorldRenderer(
         cameraController.camera.frustum.sphereInFrustum(x, 0.6f, z, 1.2f)
 
     private fun visibleFloor(): Boolean {
-        val radius = sqrt(floorWidth * floorWidth + floorDepth * floorDepth) * 0.5f
+        val radius = sqrt(
+            floorWidth.toDouble() * floorWidth.toDouble() +
+                floorDepth.toDouble() * floorDepth.toDouble()
+        ).toFloat() * 0.5f
         return cameraController.camera.frustum.sphereInFrustum(
             floorWidth * 0.5f, 0f, floorDepth * 0.5f, radius
         )
