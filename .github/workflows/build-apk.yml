@@ -38,9 +38,9 @@ jobs:
             android/assets/models
             android/assets/textures
             android/assets/audio
-          key: v4-assets-${{ hashFiles('tools/generate_v4_assets.py') }}
+          key: v4-assets-${{ hashFiles('tools/generate_v4_assets.py', 'tools/optimize_v4_assets.py') }}
 
-      - name: Generate V4 PBR assets (glb models, 2K textures, stereo WAV)
+      - name: Generate mobile-optimized V4 PBR assets
         run: |
           pip install --quiet pillow numpy || true
           python3 tools/generate_v4_assets.py
