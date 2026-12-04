@@ -93,7 +93,7 @@ class FloatingModMenu(
         hostStage.addActor(panelRoot)
         hostStage.addActor(modPill)
 
-        anchorTopLeft()
+        anchorTopRight()
         refreshStates()
         syncPanel()
     }
@@ -179,8 +179,10 @@ class FloatingModMenu(
         }
     }
 
-    private fun anchorTopLeft() {
-        modPill.setPosition(SIDE_MARGIN, hostStage.height - TOP_INSET - modPill.height)
+    private fun anchorTopRight() {
+        val maxX = maxOf(0f, hostStage.width - SIDE_MARGIN - modPill.width)
+        val y = maxOf(0f, hostStage.height - TOP_INSET - modPill.height)
+        modPill.setPosition(maxX, y)
     }
 
     private fun clampToStage() {
@@ -202,9 +204,7 @@ class FloatingModMenu(
     }
 
     fun resize(width: Int, height: Int) {
-        val vw = stage.viewport.worldWidth
-        val vh = stage.viewport.worldHeight
-        if (userMoved) clampToStage() else anchorTopLeft()
+        if (userMoved) clampToStage() else anchorTopRight()
         syncPanel()
     }
 
