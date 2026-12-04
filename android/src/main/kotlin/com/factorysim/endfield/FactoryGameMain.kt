@@ -5,10 +5,12 @@ import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.InputMultiplexer
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
+import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.graphics.g2d.BitmapFont
 import com.badlogic.gdx.graphics.g2d.GlyphLayout
 import com.badlogic.gdx.graphics.g2d.SpriteBatch
+import com.badlogic.gdx.graphics.glutils.FrameBuffer
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.scenes.scene2d.Stage
@@ -23,6 +25,7 @@ import com.factorysim.endfield.render.*
 import com.factorysim.endfield.ui.*
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class FactoryGameMain : ApplicationAdapter() {
 
@@ -34,6 +37,8 @@ class FactoryGameMain : ApplicationAdapter() {
     private lateinit var cameraController: IsometricCameraController
     private lateinit var skin: Skin
     private lateinit var stage: Stage
+    private var worldBuffer: FrameBuffer? = null
+    private var worldCompositeBatch: SpriteBatch? = null
 
     // V4 modules (created after the asset loading screen finishes)
     private lateinit var v4Assets: V4AssetManager
@@ -141,6 +146,8 @@ class FactoryGameMain : ApplicationAdapter() {
         worldRenderer = V4PbrWorldRenderer(cameraController, v4Assets)
         environmentRenderer = V3EnvironmentAndHeatmapRenderer(cameraController)
         audioEngine = FactoryAudioEngine(v4Assets)
+        worldCompositeBatch = SpriteBatch()
+        resizeWorldBuffer(lastWidth, lastHeight)
 
         hud = V4TacticalHud(
             uiSkin = skin,
@@ -893,6 +900,18 @@ class FactoryGameMain : ApplicationAdapter() {
         if (ready) {
             worldRenderer.resize(width, height)
             modMenu.resize(width, height)
+            resizeWorldBuffer(width, height)
+        }
+    }
+
+    private fun resizeWorldBuffer(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        val bufferWidth = (width * WORLD_RENDER_SCALE).roundToInt().coerceAtLeast(1)
+        val bufferHeight = (height * WORLD_RENDER_SCALE).roundToInt().coerceAtLeast(1)
+        if (worldBuffer?.width == bufferWidth && worldBuffer?.height == bufferHeight) return
+        worldBuffer?.dispose()
+        worldBuffer = FrameBuffer(Pixmap.Format.RGBA8888, bufferWidth, bufferHeight, true).also {
+            it.colorBufferTexture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
         }
     }
 
@@ -925,11 +944,34 @@ class FactoryGameMain : ApplicationAdapter() {
         runSimulation(delta, speed)
         refreshRuntimeState(delta)
 
-        // 3. 3D world. The V4 renderer clears the screen and draws machines, ground Andon
-        //    beacons and workers itself.
-        worldRenderer.render(delta, grid.getAllMachines(), grid.getAllLogistics(), renderTimeSec)
+        // Render the world at reduced resolution; the Stage and HUD remain native-resolution.
+        val buffer = worldBuffer
+        if (buffer != null) {
+            buffer.begin()
+            Gdx.gl.glViewport(0, 0, buffer.width, buffer.height)
+            worldRenderer.render(
+                delta, grid.getAllMachines(), grid.getAllLogistics(), renderTimeSec,
+                buffer.width, buffer.height
+            )
+            environmentRenderer.updateAndRender(delta, cameraController.camera, grid)
+            buffer.end()
 
-        environmentRenderer.updateAndRender(delta, cameraController.camera, grid)
+            Gdx.gl.glViewport(0, 0, Gdx.graphics.backBufferWidth, Gdx.graphics.backBufferHeight)
+            Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
+            Gdx.gl.glDepthMask(true)
+            worldCompositeBatch?.let { batch ->
+                batch.projectionMatrix.setToOrtho2D(
+                    0f, 0f, Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()
+                )
+                batch.begin()
+                batch.draw(
+                    buffer.colorBufferTexture, 0f, 0f,
+                    Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat(),
+                    0f, 1f, 1f, 0f
+                )
+                batch.end()
+            }
+        }
 
         // 4. Audio
         audioEngine.update(delta, cameraController.camera.position, grid)
@@ -953,6 +995,8 @@ class FactoryGameMain : ApplicationAdapter() {
             environmentRenderer.dispose()
             worldRenderer.dispose()
         }
+        worldBuffer?.dispose()
+        worldCompositeBatch?.dispose()
         v4Assets.dispose()
         loadingShapes.dispose()
         loadingBatch.dispose()
@@ -968,6 +1012,7 @@ class FactoryGameMain : ApplicationAdapter() {
         const val QC_INTERCEPT_PROGRESS = 0.75f
         const val SOLID_WASTE_PER_CYCLE = 0.5f
         const val LIQUID_WASTE_PER_CYCLE = 0.25f
+        const val WORLD_RENDER_SCALE = 0.8f
         const val LOADING_HOLD_SEC = 0.2f
         const val GRID_SPACING = 64f
         const val BAR_SEGMENTS = 20

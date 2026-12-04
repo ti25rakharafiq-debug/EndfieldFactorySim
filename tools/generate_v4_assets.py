@@ -8,12 +8,12 @@ in Termux or GitHub Actions).  Writes into <repo>/android/assets/:
   models/machines/<type>.glb   genuine binary glTF 2.0, PBR metallic-roughness,
                                embedded albedo / normal / occlusion-roughness-metal PNGs
   models/props/{andon_ground,worker_human,worker_robot}.glb
-  textures/floor_{albedo,normal,roughness}.png   (2048x2048)
+  textures/floor_{albedo,normal,roughness}.png   (512x512 mobile output)
   audio/*.wav                                   (44.1 kHz, 16-bit, stereo)
-The folder is sized to ~72 MB (target 65-85 MB).  Re-runs skip existing files;
-pass --force to regenerate everything.
+Embedded model textures are capped at 256x256. Re-runs skip existing files;
+pass --force to regenerate everything, or --models-only to rebuild GLBs only.
 """
-import os, sys, math, json, struct, zlib, wave, random, re, time
+import os, sys, math, json, struct, zlib, wave, random, re, time, subprocess
 from array import array
 from itertools import accumulate, repeat
 from operator import add, sub, mul, rshift
@@ -22,7 +22,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ASSETS = os.path.join(ROOT, 'android', 'assets')
 FORCE = '--force' in sys.argv
-TARGET_MB = 73.0
+MODELS_ONLY = '--models-only' in sys.argv
+TARGET_MB = 38.0
 T0 = time.time()
 
 
@@ -1186,6 +1187,8 @@ def b_splitter(m):
     m.wedge('steel', (0, .20, .0), (.07, .035, .09), xf=rot(1, math.pi))
     m.box('glow_green', (0, .178, .0), (.02, .002, .06))
     m.box('dark', (0, .05, 0), (.40, .02, .40))
+    for x, z in ((0, -.27), (-.2, .27), (.2, .27)):
+        directional_marker(m, 'glow_green', x, z)
 
 
 def b_merger(m):
@@ -1196,6 +1199,14 @@ def b_merger(m):
     m.wedge('steel', (0, .20, .0), (.07, .035, .09))
     m.box('glow_amber', (0, .178, .0), (.02, .002, .06))
     m.box('dark', (0, .05, 0), (.40, .02, .40))
+    for x, z in ((-.2, -.27), (.2, -.27), (0, .27)):
+        directional_marker(m, 'glow_amber', x, z)
+
+
+def directional_marker(m, material, x, z):
+    """Two emissive bars form an arrow aligned to the model's local +Z belt flow."""
+    m.box(material, (x - .035, .169, z), (.014, .006, .075), rot_=rot(1, .52))
+    m.box(material, (x + .035, .169, z), (.014, .006, .075), rot_=rot(1, -.52))
 
 
 def b_underground(m):
@@ -1577,22 +1588,24 @@ def main():
     log('assets dir:', ASSETS)
     MB_ = 1024.0 * 1024.0
     # ---- audio
-    for name, fn, exp in (('ambient_factory', make_ambient, 15800000), ('machine_heavy', make_heavy, 7000000),
-                          ('machine_light', make_light, 7000000), ('alarm_trip', make_alarm, 1700000),
-                          ('ui_build', make_ui, 500000)):
-        p = out_path('audio', name + '.wav')
-        if have(p, exp):
-            log('skip', p); continue
-        L, R = fn()
-        write_wav(p, L, R)
-        log('wrote %s (%.1f MB)' % (name + '.wav', os.path.getsize(p) / MB_))
+    if not MODELS_ONLY:
+        for name, fn, exp in (('ambient_factory', make_ambient, 15800000), ('machine_heavy', make_heavy, 7000000),
+                              ('machine_light', make_light, 7000000), ('alarm_trip', make_alarm, 1700000),
+                              ('ui_build', make_ui, 500000)):
+            p = out_path('audio', name + '.wav')
+            if have(p, exp):
+                log('skip', p); continue
+            L, R = fn()
+            write_wav(p, L, R)
+            log('wrote %s (%.1f MB)' % (name + '.wav', os.path.getsize(p) / MB_))
     # ---- floor textures
-    for name, fn in (('floor_albedo', floor_albedo), ('floor_normal', floor_normal), ('floor_roughness', floor_rough)):
-        p = out_path('textures', name + '.png')
-        if have(p, 1000000):
-            log('skip', p); continue
-        write_bin(p, png_bytes(FW, FW, render_pass(FW, FW, fn, floor_breaks)))
-        log('wrote %s (%.1f MB)' % (name + '.png', os.path.getsize(p) / MB_))
+    if not MODELS_ONLY:
+        for name, fn in (('floor_albedo', floor_albedo), ('floor_normal', floor_normal), ('floor_roughness', floor_rough)):
+            p = out_path('textures', name + '.png')
+            if have(p, 1000000):
+                log('skip', p); continue
+            write_bin(p, png_bytes(FW, FW, render_pass(FW, FW, fn, floor_breaks)))
+            log('wrote %s (%.1f MB)' % (name + '.png', os.path.getsize(p) / MB_))
     # ---- model list
     machines = list(MACHINES)
     known = set(n for n, _, _ in machines)
@@ -1604,7 +1617,7 @@ def main():
     props = [('andon_ground', prop_andon, .26), ('worker_human', prop_human, .55), ('worker_robot', prop_robot, .62)]
     outs = [(out_path('models', 'machines', n + '.glb')) for n, _, _ in machines] + \
            [out_path('models', 'props', n + '.glb') for n, _, _ in props]
-    if all(have(p, 2000) for p in outs):
+    if all(have(p, 2000) for p in outs) and not MODELS_ONLY:
         log('all models present, skipping')
     else:
         fixed = 0
@@ -1615,7 +1628,7 @@ def main():
         n_m, n_p = len(machines), len(props)
         budget = TARGET_MB * MB_ - fixed - 0.12 * MB_ * (n_m + n_p)
         r = 128
-        for cand in (128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640, 704, 768, 896, 1024):
+        for cand in (128, 160, 192, 224, 256):
             est = sample * (cand / 512.0) ** 2 * (n_m + n_p * 0.25)
             if est <= budget:
                 r = cand
@@ -1642,7 +1655,7 @@ def main():
                 tex_now = max(1.0, mdl_total - geom_total)
                 want = max(0.0, TARGET_MB * MB_ - (tot - tex_now))
                 nr = int(r * math.sqrt(want / tex_now))
-                nr = max(128, min(1024, nr))
+                nr = max(128, min(256, nr))
                 if abs(nr - r) >= 16:
                     log('re-tuning model texture resolution %d -> %d' % (r, nr))
                     r = nr
@@ -1650,8 +1663,9 @@ def main():
             break
     tot, parts = total_size()
     log('DONE: android/assets generated = %.1f MB' % (tot / MB_))
-    if not (60 * MB_ <= tot <= 90 * MB_):
-        log('note: size outside the 65-85 MB target window')
+    if not (30 * MB_ <= tot <= 45 * MB_):
+        log('note: size outside the 30-45 MB mobile target window')
+    subprocess.check_call([sys.executable, os.path.join(HERE, 'optimize_v4_assets.py')])
     return 0
 
 
