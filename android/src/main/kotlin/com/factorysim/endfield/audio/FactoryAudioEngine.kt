@@ -2,15 +2,33 @@ package com.factorysim.endfield.audio
 
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.audio.AudioDevice
+import com.badlogic.gdx.audio.Music
 import com.badlogic.gdx.math.Vector3
 import com.badlogic.gdx.utils.Disposable
 import com.factorysim.endfield.core.AndonState
 import com.factorysim.endfield.core.GameMode
 import com.factorysim.endfield.core.V3RuntimeState
+import com.factorysim.endfield.core.V4AssetManager
 import com.factorysim.endfield.world.FactoryGrid
 import kotlin.math.exp
+import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.math.tanh
+
+private const val PATH_AMBIENT = "audio/ambient_factory.wav"
+private const val PATH_HEAVY = "audio/machine_heavy.wav"
+private const val PATH_LIGHT = "audio/machine_light.wav"
+private const val PATH_ALARM = "audio/alarm_trip.wav"
+private const val PATH_BUILD = "audio/ui_build.wav"
+
+private const val SCAN_INTERVAL = 0.1f
+private const val AMBIENT_CALM = 0.42f
+private const val AMBIENT_TENSE = 0.58f
+private const val HEAVY_LEVEL = 0.7f
+private const val LIGHT_LEVEL = 0.55f
+private const val CLUSTER_SCALE = 0.6f
+private const val LOOP_SMOOTH_SEC = 0.25f
+private const val LOOP_SILENCE = 0.003f
 
 private const val SAMPLE_RATE = 22050
 private const val CHUNK = 1024
@@ -24,6 +42,7 @@ private const val BGM_LEVEL = 0.6f
 private const val BPM = 124
 private const val STEP_SAMPLES = SAMPLE_RATE * 60 / (BPM * 4)
 private const val STALE_MS = 1000L
+private const val ALARM_SAMPLES = SAMPLE_RATE * 6 / 5
 
 private const val DT = 1f / SAMPLE_RATE
 private val A_GAIN = 1f - exp(-1f / (0.05f * SAMPLE_RATE))
@@ -35,6 +54,12 @@ private val KICK_PITCH_DECAY = exp(-1f / (0.030f * SAMPLE_RATE))
 private val KICK_AMP_DECAY = exp(-1f / (0.120f * SAMPLE_RATE))
 private val HAT_DECAY = exp(-1f / (0.025f * SAMPLE_RATE))
 private val BASS_DECAY = exp(-1f / (0.140f * SAMPLE_RATE))
+private val BUILD_DECAY = exp(-1f / (0.060f * SAMPLE_RATE))
+
+private val HEAVY_KEYWORDS = arrayOf(
+    "CRUSH", "SMELT", "FURNACE", "FOUNDRY", "FORGE", "GRIND",
+    "PRESS", "MILL", "MINER", "DRILL", "REFIN", "GENERATOR"
+)
 
 private val SIN_TABLE = FloatArray(2049) { i ->
     kotlin.math.sin(2.0 * Math.PI * i / 2048.0).toFloat()
@@ -80,6 +105,66 @@ private class Candidate(
 
 private val EMPTY_VOICES = VoiceSet(0, IntArray(0), FloatArray(0), FloatArray(0), FloatArray(0), FloatArray(0))
 
+private fun attenuation(d: Float): Float {
+    if (d <= REF_DIST) return 1f
+    if (d >= MAX_DIST) return 0f
+    val t = (MAX_DIST - d) / (MAX_DIST - REF_DIST)
+    return t * t
+}
+
+/** Penjumlahan daya dari mesin terdekat agar kerumunan tidak clipping. */
+private fun clusterGain(values: ArrayList<Float>): Float {
+    if (values.isEmpty()) return 0f
+    values.sortDescending()
+    var sum = 0f
+    for (i in 0 until min(MAX_VOICES, values.size)) sum += values[i] * values[i]
+    return min(1f, CLUSTER_SCALE * sqrt(sum))
+}
+
+/** Satu loop WAV. Objek Music milik V4AssetManager, jadi tidak di-dispose di sini. */
+private class LoopChannel(private val path: String) {
+    var target = 0f
+    private var music: Music? = null
+    private var current = 0f
+    private var broken = false
+
+    fun resolve(assets: V4AssetManager?): Boolean {
+        if (broken) return false
+        if (music == null) music = assets?.getMusic(path)
+        return music != null
+    }
+
+    fun apply(dt: Float) {
+        val m = music ?: return
+        try {
+            current += (target - current) * (1f - exp(-dt / LOOP_SMOOTH_SEC))
+            if (current > LOOP_SILENCE) {
+                m.volume = current.coerceAtMost(1f)
+                if (!m.isPlaying) {
+                    m.isLooping = true
+                    m.play()
+                }
+            } else {
+                if (target <= 0f) current = 0f
+                if (m.isPlaying) m.pause()
+            }
+        } catch (t: Throwable) {
+            broken = true
+            music = null
+        }
+    }
+
+    fun stop() {
+        try {
+            music?.stop()
+        } catch (_: Throwable) {
+        }
+        music = null
+        current = 0f
+        target = 0f
+    }
+}
+
 private class Synth {
     private val slotKey = IntArray(SLOTS) { -1 }
     private val slotPh = FloatArray(SLOTS)
@@ -92,10 +177,10 @@ private class Synth {
     private val slotClick = FloatArray(SLOTS)
     private val claimed = BooleanArray(SLOTS)
 
-    var bgmGain = 0f
-    var sfxGain = 0f
-    var masterGain = 0f
-    var layer2Gain = 0f
+    private var bgmGain = 0f
+    private var sfxGain = 0f
+    private var masterGain = 0f
+    private var layer2Gain = 0f
 
     private val padFreq = floatArrayOf(55f, 55.35f, 82.41f, 110f, 109.5f, 164.81f, 130.81f)
     private val padAmp = floatArrayOf(1.0f, 0.7f, 0.8f, 0.6f, 0.5f, 0.35f, 0.4f)
@@ -117,9 +202,35 @@ private class Synth {
     private var bassPh = 0f
     private var bassLp = 0f
 
+    private var buildSeen = 0
+    private var buildEnv = 0f
+    private var buildAge = 0
+    private var buildPh = 0f
+    private var alarmSeen = 0
+    private var alarmLeft = 0
+    private var alarmPh = 0f
+
     private var rng = 0x2F6E2B1
 
-    fun faded(): Boolean = bgmGain < 1e-3f && sfxGain < 1e-3f && layer2Gain < 1e-3f
+    fun oneShotActive(): Boolean = buildEnv > 1e-3f || alarmLeft > 0
+
+    fun faded(): Boolean =
+        bgmGain < 1e-3f && sfxGain < 1e-3f && layer2Gain < 1e-3f && !oneShotActive()
+
+    fun syncOneShots(build: Int, alarm: Int, master: Float) {
+        if (build == buildSeen && alarm == alarmSeen) return
+        if (faded()) masterGain = master.coerceIn(0f, 1f)
+        if (build != buildSeen) {
+            buildSeen = build
+            buildEnv = 1f
+            buildAge = 0
+            buildPh = 0f
+        }
+        if (alarm != alarmSeen) {
+            alarmSeen = alarm
+            alarmLeft = ALARM_SAMPLES
+        }
+    }
 
     fun applyVoices(v: VoiceSet) {
         java.util.Arrays.fill(claimed, false)
@@ -158,11 +269,32 @@ private class Synth {
         if (f > 0f) { bassFreq = f; bassEnv = 1f }
     }
 
+    private fun renderOneShots(): Float {
+        var out = 0f
+        if (buildEnv > 1e-3f) {
+            val f = if (buildAge < SAMPLE_RATE / 22) 660f else 990f
+            buildPh += f * DT
+            if (buildPh >= 1f) buildPh -= 1f
+            out += sinT(buildPh) * buildEnv * 0.35f
+            buildEnv *= BUILD_DECAY
+            buildAge++
+        }
+        if (alarmLeft > 0) {
+            val f = if ((alarmLeft / (SAMPLE_RATE / 5)) % 2 == 0) 880f else 660f
+            alarmPh += f * DT
+            if (alarmPh >= 1f) alarmPh -= 1f
+            val fade = min(1f, alarmLeft / (SAMPLE_RATE * 0.05f))
+            out += sinT(alarmPh) * 0.28f * fade
+            alarmLeft--
+        }
+        return out
+    }
+
     fun render(out: ShortArray, n: Int, p: Params, live: Boolean) {
         val bgmT = if (live && p.bgmOn) BGM_LEVEL else 0f
         val sfxT = if (live && p.sfxOn) 1f else 0f
-        val l2T = if (p.layer2On) 1f else 0f
-        val masterT = if (p.master < 0f) 0f else if (p.master > 1f) 1f else p.master
+        val l2T = if (live && p.bgmOn && p.layer2On) 1f else 0f
+        val masterT = p.master.coerceIn(0f, 1f)
 
         for (i in 0 until n) {
             bgmGain += (bgmT - bgmGain) * A_GAIN
@@ -237,51 +369,106 @@ private class Synth {
 
             val pulse = kick * 0.55f + bass * 0.3f + hat * 0.16f
 
-            val mix = (padOut + pulse * layer2Gain) * bgmGain + sfx * sfxGain * 0.8f
+            val shot = renderOneShots()
+            val mix = (padOut + pulse * layer2Gain) * bgmGain +
+                    sfx * sfxGain * 0.8f +
+                    (if (p.sfxOn) shot else 0f)
             val x = tanh(mix * masterGain)
             out[i] = (x * 30000f).toInt().toShort()
         }
     }
 }
 
-class FactoryAudioEngine : Disposable {
+/**
+ * Audio pabrik: loop WAV stereo dengan atenuasi jarak, dan sintesis prosedural
+ * sebagai cadangan untuk setiap WAV yang belum/gagal dimuat.
+ * Dispose engine ini SEBELUM V4AssetManager.
+ */
+class FactoryAudioEngine(private val assets: V4AssetManager? = null) : Disposable {
 
     @Volatile private var running = true
-    @Volatile private var params: Params = Params(true, true, false, 0.8f, EMPTY_VOICES)
+    @Volatile private var params: Params = Params(true, false, false, 0.8f, EMPTY_VOICES)
     @Volatile private var lastBeatMs: Long = 0L
+    @Volatile private var buildSeq = 0
+    @Volatile private var alarmSeq = 0
 
     private var thread: Thread? = null
     private var disposed = false
     private var permanentlyFailed = false
     private var failCount = 0
     private var retryCooldown = 0f
-    private var accum = 1f
+    private var accum = SCAN_INTERVAL
+    private var synthNeeded = false
+    private var wasTripped = false
+
+    private val ambient = LoopChannel(PATH_AMBIENT)
+    private val heavy = LoopChannel(PATH_HEAVY)
+    private val light = LoopChannel(PATH_LIGHT)
+    private val heavyNear = ArrayList<Float>()
+    private val lightNear = ArrayList<Float>()
     private val candidates = ArrayList<Candidate>()
 
     fun update(delta: Float, cameraPos: Vector3, grid: FactoryGrid) {
         if (disposed) return
         lastBeatMs = System.currentTimeMillis()
         try {
-            ensureStarted(delta)
             accum += delta
-            if (accum < 0.1f) return
-            accum = 0f
-            params = buildParams(cameraPos, grid)
+            if (accum >= SCAN_INTERVAL) {
+                accum = 0f
+                rescan(cameraPos, grid)
+            }
+            val dt = delta.coerceIn(0f, 0.1f)
+            ambient.apply(dt)
+            heavy.apply(dt)
+            light.apply(dt)
+            if (synthNeeded) ensureStarted(delta)
         } catch (t: Throwable) {
+            Gdx.app?.error("FactoryAudio", "update gagal: ${t.message}")
         }
     }
 
-    private fun buildParams(cameraPos: Vector3, grid: FactoryGrid): Params {
+    fun playBuildSfx() {
+        if (disposed) return
+        val master = V3RuntimeState.masterVolume.coerceIn(0f, 1f)
+        if (!V3RuntimeState.audioSfxEnabled || master <= 0.001f) return
+        if (playSample(PATH_BUILD, master * 0.8f)) return
+        lastBeatMs = System.currentTimeMillis()
+        buildSeq++
+        ensureStarted(0f)
+    }
+
+    private fun playAlarm(master: Float) {
+        if (playSample(PATH_ALARM, master * 0.85f)) return
+        alarmSeq++
+        ensureStarted(0f)
+    }
+
+    private fun playSample(path: String, volume: Float): Boolean = try {
+        val sound = assets?.getSound(path)
+        sound != null && sound.play(volume) != -1L
+    } catch (t: Throwable) {
+        false
+    }
+
+    private fun rescan(cameraPos: Vector3, grid: FactoryGrid) {
         val sfxOn = V3RuntimeState.audioSfxEnabled
         val bgmOn = V3RuntimeState.audioBgmEnabled
-        val master = V3RuntimeState.masterVolume
-        val layer2 = V3RuntimeState.gameMode != GameMode.EASY ||
+        val master = V3RuntimeState.masterVolume.coerceIn(0f, 1f)
+        val tripped = V3RuntimeState.powerV3.isTripped
+        val tension = V3RuntimeState.gameMode != GameMode.EASY ||
                 V3RuntimeState.activeBottleneckCount > 0 ||
-                V3RuntimeState.powerV3.isTripped
+                tripped
+        val audible = master > 0.001f
 
-        var voices = EMPTY_VOICES
-        if (sfxOn && master > 0.001f) {
-            candidates.clear()
+        val hasAmbient = ambient.resolve(assets)
+        val hasHeavy = heavy.resolve(assets)
+        val hasLight = light.resolve(assets)
+
+        candidates.clear()
+        heavyNear.clear()
+        lightNear.clear()
+
+        if (sfxOn && audible) {
             val ts = grid.tileSize
             for (m in grid.getAllMachines()) {
                 if (m.type.isLogistics) continue
@@ -298,42 +485,61 @@ class FactoryAudioEngine : Disposable {
                 val d = sqrt(dx * dx + dy * dy + dz * dz)
                 if (d >= MAX_DIST) continue
 
-                val ord = m.type.ordinal
-                val freq = 62f + ((ord * 37) % 11) * 9.5f
-                val grit = 0.04f + (m.type.category.ordinal % 4) * 0.03f
-                val rate = (1f / m.type.baseCycleSec.coerceAtLeast(0.4f)).coerceIn(0.6f, 3.5f)
-                candidates.add(Candidate(c.x * 4096 + c.z, d, freq, grit, rate))
-            }
-            if (candidates.isNotEmpty()) {
-                candidates.sortBy { it.dist }
-                val n = minOf(MAX_VOICES, candidates.size)
-                val keys = IntArray(n)
-                val freqs = FloatArray(n)
-                val gains = FloatArray(n)
-                val grit = FloatArray(n)
-                val rates = FloatArray(n)
-                var total = 0f
-                for (i in 0 until n) {
-                    val cd = candidates[i]
-                    val a = if (cd.dist <= REF_DIST) 1f else {
-                        val t = (MAX_DIST - cd.dist) / (MAX_DIST - REF_DIST)
-                        t * t
-                    }
-                    keys[i] = cd.key
-                    freqs[i] = cd.freq
-                    grit[i] = cd.grit
-                    rates[i] = cd.rate
-                    gains[i] = a * VOICE_LEVEL
-                    total += gains[i]
+                val typeName = m.type.name
+                val isHeavy = HEAVY_KEYWORDS.any { typeName.contains(it) }
+                if (isHeavy && hasHeavy) {
+                    heavyNear.add(attenuation(d))
+                } else if (!isHeavy && hasLight) {
+                    lightNear.add(attenuation(d))
+                } else {
+                    val ord = m.type.ordinal
+                    val freq = 62f + ((ord * 37) % 11) * 9.5f
+                    val grit = 0.04f + (m.type.category.ordinal % 4) * 0.03f
+                    val rate = (1f / m.type.baseCycleSec.coerceAtLeast(0.4f)).coerceIn(0.6f, 3.5f)
+                    candidates.add(Candidate(c.x * 4096 + c.z, d, freq, grit, rate))
                 }
-                if (total > VOICE_SUM_CAP) {
-                    val k = VOICE_SUM_CAP / total
-                    for (i in 0 until n) gains[i] *= k
-                }
-                voices = VoiceSet(n, keys, freqs, gains, grit, rates)
             }
         }
-        return Params(sfxOn, bgmOn, layer2, master, voices)
+
+        ambient.target = if (bgmOn && audible) {
+            master * (if (tension) AMBIENT_TENSE else AMBIENT_CALM)
+        } else 0f
+        heavy.target = if (sfxOn && audible) master * HEAVY_LEVEL * clusterGain(heavyNear) else 0f
+        light.target = if (sfxOn && audible) master * LIGHT_LEVEL * clusterGain(lightNear) else 0f
+
+        if (tripped && !wasTripped && sfxOn && audible) playAlarm(master)
+        wasTripped = tripped
+
+        val voices = buildVoices()
+        val synthBgm = bgmOn && !hasAmbient
+        params = Params(sfxOn, synthBgm, tension, master, voices)
+        synthNeeded = audible && (synthBgm || voices.count > 0)
+    }
+
+    private fun buildVoices(): VoiceSet {
+        if (candidates.isEmpty()) return EMPTY_VOICES
+        candidates.sortBy { it.dist }
+        val n = min(MAX_VOICES, candidates.size)
+        val keys = IntArray(n)
+        val freqs = FloatArray(n)
+        val gains = FloatArray(n)
+        val grit = FloatArray(n)
+        val rates = FloatArray(n)
+        var total = 0f
+        for (i in 0 until n) {
+            val cd = candidates[i]
+            keys[i] = cd.key
+            freqs[i] = cd.freq
+            grit[i] = cd.grit
+            rates[i] = cd.rate
+            gains[i] = attenuation(cd.dist) * VOICE_LEVEL
+            total += gains[i]
+        }
+        if (total > VOICE_SUM_CAP) {
+            val k = VOICE_SUM_CAP / total
+            for (i in 0 until n) gains[i] *= k
+        }
+        return VoiceSet(n, keys, freqs, gains, grit, rates)
     }
 
     private fun ensureStarted(delta: Float) {
@@ -373,8 +579,9 @@ class FactoryAudioEngine : Disposable {
             while (running) {
                 val p = params
                 val stale = System.currentTimeMillis() - lastBeatMs > STALE_MS
+                synth.syncOneShots(buildSeq, alarmSeq, p.master)
                 val live = !stale && p.master > 0.001f &&
-                        (p.bgmOn || (p.sfxOn && p.voices.count > 0))
+                        (p.bgmOn || (p.sfxOn && (p.voices.count > 0 || synth.oneShotActive())))
 
                 if (!live && synth.faded()) {
                     Thread.sleep(40)
@@ -405,6 +612,9 @@ class FactoryAudioEngine : Disposable {
         if (disposed) return
         disposed = true
         running = false
+        ambient.stop()
+        heavy.stop()
+        light.stop()
         try {
             thread?.interrupt()
             thread?.join(600)

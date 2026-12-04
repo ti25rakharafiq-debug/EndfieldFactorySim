@@ -21,10 +21,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
+
+      - name: Cache generated V4 assets
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/assets/models
+            android/assets/textures
+            android/assets/audio
+          key: v4-assets-${{ hashFiles('tools/generate_v4_assets.py') }}
+
+      - name: Generate V4 PBR assets (glb models, 2K textures, stereo WAV)
+        run: |
+          pip install --quiet pillow numpy || true
+          python3 tools/generate_v4_assets.py
+          du -sh android/assets
 
       - name: Generate Gradle wrapper if missing
         run: |

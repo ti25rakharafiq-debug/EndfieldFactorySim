@@ -3,10 +3,14 @@ package com.factorysim.endfield
 import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.InputMultiplexer
-import com.badlogic.gdx.graphics.g3d.Environment
-import com.badlogic.gdx.graphics.g3d.ModelBatch
-import com.badlogic.gdx.graphics.g3d.attributes.ColorAttribute
-import com.badlogic.gdx.graphics.g3d.environment.DirectionalLight
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.GL20
+import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.graphics.g2d.BitmapFont
+import com.badlogic.gdx.graphics.g2d.GlyphLayout
+import com.badlogic.gdx.graphics.g2d.SpriteBatch
+import com.badlogic.gdx.graphics.glutils.ShapeRenderer
+import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.scenes.scene2d.Stage
 import com.badlogic.gdx.scenes.scene2d.ui.Skin
 import com.badlogic.gdx.utils.viewport.ExtendViewport
@@ -17,6 +21,7 @@ import com.factorysim.endfield.logistics.*
 import com.factorysim.endfield.machines.*
 import com.factorysim.endfield.render.*
 import com.factorysim.endfield.ui.*
+import kotlin.math.max
 import kotlin.math.min
 
 class FactoryGameMain : ApplicationAdapter() {
@@ -27,10 +32,13 @@ class FactoryGameMain : ApplicationAdapter() {
     private lateinit var productionProcessor: ProductionProcessor
     private lateinit var simulationEngine: SimulationEngine
     private lateinit var cameraController: IsometricCameraController
-    private lateinit var worldRenderer: FactoryWorldRenderer
     private lateinit var skin: Skin
     private lateinit var stage: Stage
-    private lateinit var buildToolbar: BuildToolbarUI
+
+    // V4 modules (created after the asset loading screen finishes)
+    private lateinit var v4Assets: V4AssetManager
+    private lateinit var worldRenderer: V4PbrWorldRenderer
+    private lateinit var hud: V4TacticalHud
     private lateinit var actionOverlay: FloatingActionOverlay
     private lateinit var inspectorPanel: MachineInspectorPanel
     private lateinit var modMenu: FloatingModMenu
@@ -38,13 +46,26 @@ class FactoryGameMain : ApplicationAdapter() {
     // V3 modules
     private lateinit var workforceSystem: WorkforceMaintenanceSystem
     private lateinit var qualitySystem: QualityWastePowerSystem
-    private lateinit var v3Models: V3RealisticModels
     private lateinit var environmentRenderer: V3EnvironmentAndHeatmapRenderer
     private lateinit var audioEngine: FactoryAudioEngine
     private lateinit var analyticsPanel: AnalyticsVsmPanel
-    private lateinit var v3Overlay: V3ControlOverlay
-    private lateinit var andonBatch: ModelBatch
-    private lateinit var andonEnvironment: Environment
+
+    // Loading screen resources
+    private lateinit var loadingViewport: ExtendViewport
+    private lateinit var loadingShapes: ShapeRenderer
+    private lateinit var loadingBatch: SpriteBatch
+    private lateinit var loadingFont: BitmapFont
+    private val loadingLayout = GlyphLayout()
+    private var loadingTimeSec = 0f
+    private var loadingHoldSec = 0f
+    private var displayProgress = 0f
+    private var assetsDone = false
+    private var assetLoadFailed = false
+
+    /** True once V4 assets are loaded and the renderer, HUD and panels exist. */
+    private var ready = false
+    private var lastWidth = 0
+    private var lastHeight = 0
 
     private val rawMaterials = listOf(MaterialId.RAW_ORE, MaterialId.RAW_SILICON, MaterialId.RAW_POLYMER)
 
@@ -85,6 +106,8 @@ class FactoryGameMain : ApplicationAdapter() {
 
     override fun create() {
         V3RuntimeState.resetAll()
+        lastWidth = Gdx.graphics.width
+        lastHeight = Gdx.graphics.height
 
         grid = FactoryGrid()
         loadOrSeedFactory()
@@ -103,22 +126,34 @@ class FactoryGameMain : ApplicationAdapter() {
         cameraController.onDragPathUpdated = { path -> handleDragUpdated(path) }
         cameraController.onDragPathCommitted = { path -> handleDragCommitted(path) }
 
-        worldRenderer = FactoryWorldRenderer(cameraController)
-        v3Models = V3RealisticModels(worldRenderer.modelFactory)
-        environmentRenderer = V3EnvironmentAndHeatmapRenderer(cameraController)
-        audioEngine = FactoryAudioEngine()
-
-        andonBatch = ModelBatch()
-        andonEnvironment = Environment().apply {
-            set(ColorAttribute(ColorAttribute.AmbientLight, 0.65f, 0.65f, 0.68f, 1f))
-            add(DirectionalLight().set(0.8f, 0.8f, 0.75f, -0.5f, -1f, -0.35f))
-        }
-
         stage = Stage(ExtendViewport(1280f, 720f))
         skin = HudSkinFactory.create()
 
-        buildToolbar = BuildToolbarUI(
+        initLoadingScreen()
+
+        // Start streaming the real binary assets; the loading screen runs until update() finishes.
+        v4Assets = V4AssetManager()
+        try {
+            v4Assets.queueAll()
+        } catch (t: Throwable) {
+            Gdx.app.error(TAG, "Antrean aset V4 gagal, memakai model prosedural", t)
+            assetLoadFailed = true
+            assetsDone = true
+        }
+
+        // No gameplay input until the world is ready.
+        Gdx.input.inputProcessor = null
+    }
+
+    /** Builds the renderer, audio, HUD and panels once V4 assets are available. */
+    private fun finishInitialization() {
+        worldRenderer = V4PbrWorldRenderer(cameraController, v4Assets)
+        environmentRenderer = V3EnvironmentAndHeatmapRenderer(cameraController)
+        audioEngine = FactoryAudioEngine(v4Assets)
+
+        hud = V4TacticalHud(
             uiSkin = skin,
+            hostStage = stage,
             modelFactory = worldRenderer.modelFactory,
             statusProvider = {
                 FactoryStatus(
@@ -130,7 +165,7 @@ class FactoryGameMain : ApplicationAdapter() {
                 )
             }
         )
-        buildToolbar.onBuildSelectionChanged = { type ->
+        hud.onBuildSelectionChanged = { type ->
             cameraController.isConveyorDragMode =
                 type == MachineType.CONVEYOR || type == MachineType.FAST_CONVEYOR
             clearTileFocus()
@@ -149,18 +184,154 @@ class FactoryGameMain : ApplicationAdapter() {
         }
 
         analyticsPanel = AnalyticsVsmPanel(skin)
-        v3Overlay = V3ControlOverlay(skin, stage)
-        wireV3Overlay()
+        wireHud()
 
-        buildToolbar.attachTo(stage)
+        hud.attachTo(stage)
+        if (hud.stage == null) stage.addActor(hud)
         stage.addActor(actionOverlay)
-        stage.addActor(v3Overlay)
         stage.addActor(inspectorPanel)
         stage.addActor(analyticsPanel)
 
         modMenu = FloatingModMenu(stage, skin)
 
+        // Every production machine (seeded, loaded or templated) gets a default operator.
+        ensureWorkers()
+
         Gdx.input.inputProcessor = InputMultiplexer(stage, cameraController)
+
+        if (lastWidth > 0 && lastHeight > 0) {
+            worldRenderer.resize(lastWidth, lastHeight)
+            modMenu.resize(lastWidth, lastHeight)
+        }
+        ready = true
+    }
+
+    // ------------------------------------------------------------------ loading screen
+
+    private fun initLoadingScreen() {
+        loadingViewport = ExtendViewport(1280f, 720f)
+        loadingViewport.update(max(lastWidth, 1), max(lastHeight, 1), true)
+        loadingShapes = ShapeRenderer()
+        loadingBatch = SpriteBatch()
+        loadingFont = BitmapFont()
+        loadingFont.region.texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+    }
+
+    private fun renderLoading(delta: Float) {
+        loadingTimeSec += delta
+
+        if (!assetsDone) {
+            assetsDone = try {
+                v4Assets.update()
+            } catch (t: Throwable) {
+                Gdx.app.error(TAG, "Pemuatan aset V4 gagal, lanjut dengan aset yang tersedia", t)
+                assetLoadFailed = true
+                true
+            }
+        }
+
+        val target = if (assetsDone) 1f else v4Assets.progress.coerceIn(0f, 1f)
+        displayProgress = max(displayProgress, displayProgress + (target - displayProgress) * min(1f, delta * 6f))
+        if (assetsDone && displayProgress > 0.995f) displayProgress = 1f
+
+        Gdx.gl.glClearColor(0.045f, 0.06f, 0.075f, 1f)
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT)
+        Gdx.gl.glEnable(GL20.GL_BLEND)
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+
+        loadingViewport.apply()
+        val w = loadingViewport.worldWidth
+        val h = loadingViewport.worldHeight
+        val proj = loadingViewport.camera.combined
+
+        val barW = min(w * 0.62f, 720f)
+        val barH = 14f
+        val barX = (w - barW) / 2f
+        val barY = h * 0.42f
+        val fillW = barW * displayProgress
+
+        loadingShapes.projectionMatrix = proj
+
+        // Faint blueprint grid.
+        loadingShapes.begin(ShapeRenderer.ShapeType.Line)
+        loadingShapes.setColor(0.16f, 0.22f, 0.27f, 0.35f)
+        var gx = 0f
+        while (gx <= w) {
+            loadingShapes.line(gx, 0f, gx, h)
+            gx += GRID_SPACING
+        }
+        var gy = 0f
+        while (gy <= h) {
+            loadingShapes.line(0f, gy, w, gy)
+            gy += GRID_SPACING
+        }
+        // Bar frame and corner ticks.
+        loadingShapes.setColor(0.35f, 0.47f, 0.55f, 0.9f)
+        loadingShapes.rect(barX - 4f, barY - 4f, barW + 8f, barH + 8f)
+        loadingShapes.setColor(0.98f, 0.70f, 0.18f, 0.95f)
+        loadingShapes.line(barX - 14f, barY + barH + 14f, barX + 26f, barY + barH + 14f)
+        loadingShapes.line(barX - 14f, barY + barH + 14f, barX - 14f, barY + barH - 8f)
+        loadingShapes.line(barX + barW + 14f, barY - 14f, barX + barW - 26f, barY - 14f)
+        loadingShapes.line(barX + barW + 14f, barY - 14f, barX + barW + 14f, barY + 8f)
+        loadingShapes.end()
+
+        loadingShapes.begin(ShapeRenderer.ShapeType.Filled)
+        loadingShapes.setColor(0.08f, 0.11f, 0.14f, 1f)
+        loadingShapes.rect(barX, barY, barW, barH)
+        loadingShapes.setColor(0.98f, 0.70f, 0.18f, 1f)
+        loadingShapes.rect(barX, barY, fillW, barH)
+        if (displayProgress < 1f) {
+            val pulse = 0.65f + 0.35f * MathUtils.sin(loadingTimeSec * 6f)
+            val head = min(18f, fillW)
+            loadingShapes.setColor(1f, 0.92f, 0.62f, pulse)
+            loadingShapes.rect(barX + fillW - head, barY, head, barH)
+        }
+        // Segment separators give the bar a tactical, gauge-like look.
+        loadingShapes.setColor(0.045f, 0.06f, 0.075f, 1f)
+        for (i in 1 until BAR_SEGMENTS) {
+            loadingShapes.rect(barX + barW * i / BAR_SEGMENTS - 1f, barY, 2f, barH)
+        }
+        loadingShapes.end()
+
+        val percent = (displayProgress * 100f).toInt().coerceIn(0, 100)
+        val status = when {
+            assetLoadFailed -> "Sebagian aset gagal dimuat, memakai model prosedural"
+            displayProgress < 0.35f -> "Memuat model 3D mesin dan properti"
+            displayProgress < 0.80f -> "Memuat tekstur PBR lantai"
+            displayProgress < 1f -> "Memuat audio pabrik"
+            else -> "Aset siap, memulai simulasi"
+        }
+        val tip = LOADING_TIPS[((loadingTimeSec / 2.5f).toInt()) % LOADING_TIPS.size]
+
+        loadingBatch.projectionMatrix = proj
+        loadingBatch.begin()
+
+        loadingFont.data.setScale(2.4f)
+        loadingFont.setColor(0.93f, 0.96f, 0.98f, 1f)
+        loadingLayout.setText(loadingFont, "FACTORY SIM ENDFIELD")
+        loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY + 150f)
+
+        loadingFont.data.setScale(1.15f)
+        loadingFont.setColor(0.98f, 0.70f, 0.18f, 1f)
+        loadingLayout.setText(loadingFont, "V4 PBR TACTICAL EDITION")
+        loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY + 112f)
+
+        loadingFont.data.setScale(1.1f)
+        if (assetLoadFailed) loadingFont.setColor(1f, 0.55f, 0.25f, 1f)
+        else loadingFont.setColor(0.70f, 0.80f, 0.86f, 1f)
+        loadingFont.draw(loadingBatch, status, barX, barY + barH + 34f)
+
+        loadingFont.setColor(0.93f, 0.96f, 0.98f, 1f)
+        val percentText = "$percent%"
+        loadingLayout.setText(loadingFont, percentText)
+        loadingFont.draw(loadingBatch, loadingLayout, barX + barW - loadingLayout.width, barY + barH + 34f)
+
+        loadingFont.data.setScale(0.95f)
+        loadingFont.setColor(0.52f, 0.62f, 0.69f, 1f)
+        loadingLayout.setText(loadingFont, tip)
+        loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY - 34f)
+
+        loadingBatch.end()
     }
 
     // ------------------------------------------------------------------ V3 wiring
@@ -174,54 +345,68 @@ class FactoryGameMain : ApplicationAdapter() {
         grid.seedStarterFactory()
     }
 
-    private fun wireV3Overlay() {
-        v3Overlay.onModeChanged = { mode ->
+    private fun wireHud() {
+        hud.onModeChanged = { mode ->
             V3RuntimeState.gameMode = mode
             if (mode == GameMode.EASY) qualitySystem.resetGridTrip()
-            v3Overlay.showToast("Mode: ${mode.label}")
+            hud.showToast("Mode: ${mode.label}")
         }
-        v3Overlay.onSaveRequested = {
+        hud.onSaveRequested = {
             val saved = LayoutSaveAndTemplates.saveLayout(grid)
             if (saved) autosaveAllowed = true
-            v3Overlay.showToast(if (saved) "Layout tersimpan" else "Gagal menyimpan layout")
+            hud.showToast(if (saved) "Layout tersimpan" else "Gagal menyimpan layout")
         }
-        v3Overlay.onResetConfirmed = {
+        hud.onResetConfirmed = {
             clearTileFocus()
             LayoutSaveAndTemplates.resetToEmptyGround(grid)
             resetRuntimeKeepingSettings()
-            v3Overlay.showToast("Lahan dikosongkan")
+            hud.showToast("Lahan dikosongkan")
         }
-        v3Overlay.onTemplateSelected = { templateId, clearFirst ->
+        hud.onTemplateSelected = { templateId, clearFirst ->
             clearTileFocus()
             if (clearFirst) resetRuntimeKeepingSettings()
             val placed = LayoutSaveAndTemplates.applyTemplate(grid, templateId, clearFirst = clearFirst)
             if (placed > 0) {
+                ensureWorkers()
+                audioEngine.playBuildSfx()
                 triggerSurge()
-                v3Overlay.showToast("${templateId.title}: $placed bangunan dipasang")
+                hud.showToast("${templateId.title}: $placed bangunan dipasang")
             } else {
-                v3Overlay.showToast("${templateId.title}: tidak ada kotak yang bisa dipakai")
+                hud.showToast("${templateId.title}: tidak ada kotak yang bisa dipakai")
             }
         }
-        v3Overlay.onToggleHeatmap = { enabled -> V3RuntimeState.heatmapEnabled = enabled }
-        v3Overlay.onOpenAnalytics = {
+        hud.onToggleHeatmap = { enabled -> V3RuntimeState.heatmapEnabled = enabled }
+        hud.onOpenAnalytics = {
             clearTileFocus()
             analyticsPanel.show()
             analyticsPanel.toFront()
         }
-        v3Overlay.onToggleWorkerType = { coord ->
-            if (grid.getCell(coord)?.machine != null) {
+        hud.onToggleWorkerType = { coord ->
+            val machine = grid.getCell(coord)?.machine
+            if (machine != null && isProcessor(machine.type)) {
                 val next =
                     if (workforceSystem.getWorker(coord).type == WorkerType.HUMAN) WorkerType.ROBOT
                     else WorkerType.HUMAN
                 workforceSystem.assignWorker(coord, next)
-                v3Overlay.showToast("Pekerja: ${next.label}")
+                hud.showToast("Pekerja: ${next.label}")
+            } else if (machine != null) {
+                hud.showToast("Hanya mesin produksi yang memiliki pekerja")
             }
         }
-        v3Overlay.onRepairMachine = { coord ->
+        hud.onRepairMachine = { coord ->
             val power = V3RuntimeState.powerV3
             if (power.isTripped && power.tripCooldownSec <= 0f) qualitySystem.resetGridTrip()
             workforceSystem.triggerManualRepair(coord)
-            v3Overlay.showToast("Perbaikan manual dimulai")
+            hud.showToast("Perbaikan manual dimulai")
+        }
+    }
+
+    /** Gives every production machine without a worker a default human operator. */
+    private fun ensureWorkers() {
+        for (machine in grid.getAllMachines()) {
+            if (isProcessor(machine.type) && !V3RuntimeState.workers.containsKey(machine.coord)) {
+                workforceSystem.assignWorker(machine.coord, WorkerType.HUMAN)
+            }
         }
     }
 
@@ -410,6 +595,10 @@ class FactoryGameMain : ApplicationAdapter() {
 
         var bottlenecks = 0
         for (machine in grid.getAllMachines()) {
+            // New production machines always get an operator so the 3D worker shows up at once.
+            if (isProcessor(machine.type) && !V3RuntimeState.workers.containsKey(machine.coord)) {
+                workforceSystem.assignWorker(machine.coord, WorkerType.HUMAN)
+            }
             V3RuntimeState.andonByCoord[machine.coord] = workforceSystem.resolveAndonState(machine.coord)
             if (machine.metrics.status == BottleneckStatus.BOTTLENECK_RED) bottlenecks++
         }
@@ -463,10 +652,11 @@ class FactoryGameMain : ApplicationAdapter() {
     // ------------------------------------------------------------------ world interaction
 
     private fun handleWorldTap(coord: GridCoord) {
-        buildToolbar.dismissGuide()
+        if (!ready) return
+        hud.dismissGuide()
         val cell = grid.getCell(coord) ?: return
         val occupied = cell.machine != null || cell.logistics != null
-        val buildType = buildToolbar.selectedBuildType
+        val buildType = hud.selectedBuildType
         when {
             occupied -> showEditMode(coord)
             buildType != null -> showPreviewMode(coord, buildType)
@@ -481,9 +671,9 @@ class FactoryGameMain : ApplicationAdapter() {
         worldRenderer.dragGhostPath = emptyList()
         worldRenderer.powerCoverageTiles = emptyList()
         worldRenderer.selectedTile = coord
-        worldRenderer.ghost = GhostPreview(type, coord, buildToolbar.currentBuildDirection, grid.canPlace(coord))
+        worldRenderer.ghost = GhostPreview(type, coord, hud.currentBuildDirection, grid.canPlace(coord))
         actionOverlay.showPreview(coord, anchorHeightFor(type))
-        v3Overlay.updateSelectedTile(coord, false)
+        hud.updateSelectedTile(coord, false)
     }
 
     private fun showEditMode(coord: GridCoord) {
@@ -495,10 +685,11 @@ class FactoryGameMain : ApplicationAdapter() {
         worldRenderer.selectedTile = coord
         updatePowerOverlay(coord)
         actionOverlay.showEdit(coord, anchorHeightAt(coord))
-        v3Overlay.updateSelectedTile(coord, true)
+        hud.updateSelectedTile(coord, true)
     }
 
     private fun clearTileFocus() {
+        if (!ready) return
         if (inspectorPanel.isOpen) inspectorPanel.hide()
         pendingCoord = null
         editCoord = null
@@ -506,16 +697,16 @@ class FactoryGameMain : ApplicationAdapter() {
         worldRenderer.selectedTile = null
         worldRenderer.powerCoverageTiles = emptyList()
         actionOverlay.hide()
-        v3Overlay.updateSelectedTile(null, false)
+        hud.updateSelectedTile(null, false)
     }
 
     private fun onPillRotate() {
         val pending = pendingCoord
         val edit = editCoord
         if (pending != null) {
-            val type = buildToolbar.selectedBuildType ?: return
-            val next = buildToolbar.currentBuildDirection.nextClockwise()
-            buildToolbar.currentBuildDirection = next
+            val type = hud.selectedBuildType ?: return
+            val next = hud.currentBuildDirection.nextClockwise()
+            hud.currentBuildDirection = next
             worldRenderer.ghost = GhostPreview(type, pending, next, grid.canPlace(pending))
         } else if (edit != null) {
             grid.rotateBuilding(edit)
@@ -524,16 +715,21 @@ class FactoryGameMain : ApplicationAdapter() {
 
     private fun onPillBuild() {
         val coord = pendingCoord ?: return
-        val type = buildToolbar.selectedBuildType ?: return
-        if (grid.placeBuilding(coord, type, buildToolbar.currentBuildDirection)) {
+        val type = hud.selectedBuildType ?: return
+        if (grid.placeBuilding(coord, type, hud.currentBuildDirection)) {
             forgetTile(coord)
+            // Default operator so the 3D worker appears next to the new machine immediately.
+            if (isProcessor(type) && grid.getCell(coord)?.machine != null) {
+                workforceSystem.assignWorker(coord, WorkerType.HUMAN)
+            }
+            audioEngine.playBuildSfx()
             if (type.powerKw > 0f) triggerSurge()
         }
         pendingCoord = null
         worldRenderer.ghost = null
         worldRenderer.selectedTile = null
         actionOverlay.hide()
-        v3Overlay.updateSelectedTile(null, false)
+        hud.updateSelectedTile(null, false)
         updatePowerOverlay(coord)
     }
 
@@ -553,11 +749,12 @@ class FactoryGameMain : ApplicationAdapter() {
     // ------------------------------------------------------------------ conveyor finger drag
 
     private fun beltTypeOrNull(): MachineType? {
-        val type = buildToolbar.selectedBuildType
+        val type = hud.selectedBuildType
         return if (type == MachineType.CONVEYOR || type == MachineType.FAST_CONVEYOR) type else null
     }
 
     private fun handleDragUpdated(path: List<GridCoord>) {
+        if (!ready) return
         val type = beltTypeOrNull()
         if (type == null || path.isEmpty()) {
             worldRenderer.dragGhostPath = emptyList()
@@ -578,6 +775,7 @@ class FactoryGameMain : ApplicationAdapter() {
     }
 
     private fun handleDragCommitted(path: List<GridCoord>) {
+        if (!ready) return
         worldRenderer.dragGhostPath = emptyList()
         val type = beltTypeOrNull()
         if (type == null || path.isEmpty()) {
@@ -590,11 +788,12 @@ class FactoryGameMain : ApplicationAdapter() {
         }
         clearTileFocus()
         grid.placeConveyorPath(path, type)
+        audioEngine.playBuildSfx()
     }
 
     private fun directedPath(path: List<GridCoord>): List<Pair<GridCoord, Direction>> {
         val result = ArrayList<Pair<GridCoord, Direction>>(path.size)
-        var travel = buildToolbar.currentBuildDirection
+        var travel = hud.currentBuildDirection
         for (i in path.indices) {
             if (i + 1 < path.size) travel = directionBetween(path[i], path[i + 1], travel)
             result.add(Pair(path[i], travel))
@@ -729,14 +928,30 @@ class FactoryGameMain : ApplicationAdapter() {
 
     override fun resize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
+        lastWidth = width
+        lastHeight = height
+        loadingViewport.update(width, height, true)
         stage.viewport.update(width, height, true)
         cameraController.resize(width, height)
-        worldRenderer.resize(width, height)
-        modMenu.resize(width, height)
+        if (ready) {
+            worldRenderer.resize(width, height)
+            modMenu.resize(width, height)
+        }
     }
 
     override fun render() {
         val delta = Gdx.graphics.deltaTime.coerceAtMost(0.1f)
+
+        if (!ready) {
+            renderLoading(delta)
+            if (assetsDone && displayProgress >= 1f) {
+                loadingHoldSec += delta
+                // Hold the full bar for a moment, then build the V4 world.
+                if (loadingHoldSec >= LOADING_HOLD_SEC) finishInitialization()
+            }
+            return
+        }
+
         val speed = CheatFlags.simSpeedMultiplier.coerceAtLeast(0f)
         val simDelta = delta * speed
         renderTimeSec += delta
@@ -756,12 +971,9 @@ class FactoryGameMain : ApplicationAdapter() {
         // 3. One-minute history
         recordHistory(simDelta)
 
-        // 4. 3D world. The world renderer clears the screen using the active theme colour.
-        worldRenderer.render(delta, grid.getAllMachines(), grid.getAllLogistics())
-
-        andonBatch.begin(cameraController.camera)
-        v3Models.renderAndonTowers(andonBatch, andonEnvironment, grid, renderTimeSec)
-        andonBatch.end()
+        // 4. 3D world. The V4 renderer clears the screen and draws machines, ground Andon
+        //    beacons and workers itself.
+        worldRenderer.render(delta, grid.getAllMachines(), grid.getAllLogistics(), renderTimeSec)
 
         environmentRenderer.updateAndRender(delta, cameraController.camera, grid)
 
@@ -769,29 +981,34 @@ class FactoryGameMain : ApplicationAdapter() {
         audioEngine.update(delta, cameraController.camera.position, grid)
 
         // 6. Off-screen 3D preview must be drawn before the stage batch begins.
-        buildToolbar.renderPreview(delta)
+        hud.renderPreview(delta)
 
         stage.act(delta)
         stage.draw()
     }
 
     override fun pause() {
-        if (::grid.isInitialized && autosaveAllowed) LayoutSaveAndTemplates.saveLayout(grid)
+        if (ready && autosaveAllowed) LayoutSaveAndTemplates.saveLayout(grid)
     }
 
     override fun dispose() {
         Gdx.input.inputProcessor = null
-        audioEngine.dispose()
-        modMenu.dispose()
-        environmentRenderer.dispose()
-        andonBatch.dispose()
-        v3Models.dispose()
-        worldRenderer.dispose()
+        if (ready) {
+            audioEngine.dispose()
+            modMenu.dispose()
+            environmentRenderer.dispose()
+            worldRenderer.dispose()
+        }
+        v4Assets.dispose()
+        loadingShapes.dispose()
+        loadingBatch.dispose()
+        loadingFont.dispose()
         stage.dispose()
         skin.dispose()
     }
 
     private companion object {
+        const val TAG = "FactoryGameMain"
         const val SAMPLE_PERIOD_SEC = 60f
         const val MAX_HISTORY = 240
         const val MAX_SLICES = 240
@@ -799,5 +1016,15 @@ class FactoryGameMain : ApplicationAdapter() {
         const val QC_INTERCEPT_PROGRESS = 0.75f
         const val SOLID_WASTE_PER_CYCLE = 0.5f
         const val LIQUID_WASTE_PER_CYCLE = 0.25f
+        const val LOADING_HOLD_SEC = 0.2f
+        const val GRID_SPACING = 64f
+        const val BAR_SEGMENTS = 20
+        val LOADING_TIPS = listOf(
+            "Seimbangkan beban lini produksi untuk menaikkan OEE.",
+            "Pekerja Robotik tidak lelah, tetapi bisa mengalami kerusakan.",
+            "Stasiun QC memisahkan produk cacat sebelum mencapai gudang.",
+            "Pasang pembangkit listrik sebelum menambah mesin baru.",
+            "Aktifkan heatmap untuk menemukan titik kemacetan."
+        )
     }
 }

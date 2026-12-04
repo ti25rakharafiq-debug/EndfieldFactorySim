@@ -73,12 +73,16 @@ android {
 }
 
 dependencies {
+    implementation("net.mgsx.gltf:gdx-gltf:2.2.1")
+    implementation("com.badlogicgames.gdx:gdx-freetype:$gdxVersion")
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("com.badlogicgames.gdx:gdx:$gdxVersion")
     implementation("com.badlogicgames.gdx:gdx-backend-android:$gdxVersion")
 
     natives("com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-arm64-v8a")
+    natives("com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-arm64-v8a")
     natives("com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-armeabi-v7a")
+    natives("com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-armeabi-v7a")
 }
 
 val copyAndroidNatives by tasks.registering {

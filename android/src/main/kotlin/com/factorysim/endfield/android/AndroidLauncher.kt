@@ -16,7 +16,7 @@ class AndroidLauncher : AndroidApplication() {
         val config = AndroidApplicationConfiguration().apply {
             useAccelerometer = false
             useCompass = false
-            numSamples = 2
+            numSamples = 4 // 4x MSAA
             useImmersiveMode = true
             useWakelock = true
         }
