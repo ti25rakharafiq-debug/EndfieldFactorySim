@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Industrial Precision Gear (Top-Right behind factory, center 66,44) -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M79.1,41.0 L83.3,41.6 L83.3,46.4 L79.1,47.0 L77.3,51.3 L79.9,54.5 L76.5,57.9 L73.3,55.3 L69.0,57.1 L68.4,61.3 L63.6,61.3 L63.0,57.1 L58.7,55.3 L55.5,57.9 L52.1,54.5 L54.7,51.3 L52.9,47.0 L48.7,46.4 L48.7,41.6 L52.9,41.0 L54.7,36.7 L52.1,33.5 L55.5,30.1 L58.7,32.7 L63.0,30.9 L63.6,26.7 L68.4,26.7 L69.0,30.9 L73.3,32.7 L76.5,30.1 L79.9,33.5 L77.3,36.7 Z" />
+
+    <!-- Inner dark bevel ring of gear -->
+    <path
+        android:fillColor="#B45309"
+        android:pathData="M66,35.5 L72.0,38.0 L74.5,44.0 L72.0,50.0 L66,52.5 L60.0,50.0 L57.5,44.0 L60.0,38.0 Z" />
+
+    <!-- Center axle cutout -->
+    <path
+        android:fillColor="#132030"
+        android:pathData="M66,39.2 L69.4,40.6 L70.8,44.0 L69.4,47.4 L66,48.8 L62.6,47.4 L61.2,44.0 L62.6,40.6 Z" />
+
+    <!-- Minimalist Geometric Steam Wisps -->
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M32.5,25.5 H38.5 V28.0 H32.5 Z M39.5,23.5 H45.0 V26.0 H39.5 Z" />
+
+    <!-- Twin Smokestacks -->
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M31.5,31.0 H36.0 V50.0 H31.5 Z M38.5,34.5 H43.0 V50.0 H38.5 Z" />
+
+    <!-- Amber Hazard Stripes on Smokestacks -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M31.5,34.0 H36.0 V36.5 H31.5 Z M38.5,37.5 H43.0 V40.0 H38.5 Z" />
+
+    <!-- Modern Sawtooth Factory Roof -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M28.0,53.0 V44.5 L42.5,51.5 V44.5 L57.0,51.5 V44.5 L71.5,51.5 V53.0 Z" />
+
+    <!-- Cyan Skylight Slits on Sawtooth Roof -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M29.5,46.8 L31.2,47.6 V51.5 H29.5 Z M44.0,46.8 L45.7,47.6 V51.5 H44.0 Z M58.5,46.8 L60.2,47.6 V51.5 H58.5 Z" />
+
+    <!-- Main Factory Body (Left Lit Facade) -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M28.0,53.0 H56.0 V74.0 H28.0 Z" />
+
+    <!-- Right Wing Factory Body (Shaded Steel Facade) -->
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M56.0,53.0 H72.5 V74.0 H56.0 Z" />
+
+    <!-- Horizontal Architectural Window Strip -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M31.5,56.5 H52.5 V60.0 H31.5 Z M59.0,56.5 H69.5 V60.0 H59.0 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M32.5,57.3 H43.0 V59.2 H32.5 Z M60.0,57.3 H68.5 V59.2 H60.0 Z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M44.5,57.3 H51.5 V59.2 H44.5 Z" />
+
+    <!-- Recessed Industrial Loading Bay Gate -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M35.0,64.0 H49.0 V74.0 H35.0 Z" />
+    <path
+        android:fillColor="#334155"
+        android:pathData="M36.5,65.5 H47.5 V67.2 H36.5 Z M36.5,68.8 H47.5 V70.5 H36.5 Z" />
+
+    <!-- Right Wing Control Panel Accent -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M59.5,63.5 H68.5 V70.0 H59.5 Z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M61.0,65.2 H64.0 V67.2 H61.0 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M65.2,65.2 H67.2 V67.2 H65.2 Z" />
+
+    <!-- Ground Conveyor / Foundation Line -->
+    <path
+        android:fillColor="#334155"
+        android:pathData="M24.5,74.0 H83.5 V77.5 H24.5 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M27.0,75.0 H33.0 V76.5 H27.0 Z M49.0,75.0 H57.0 V76.5 H49.0 Z M73.0,75.0 H81.0 V76.5 H73.0 Z" />
+</vector>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Base dark industrial slate -->
+    <path
+        android:fillColor="#0E1621"
+        android:pathData="M0,0H108V108H0Z" />
+
+    <!-- Subtle diagonal architectural facets -->
+    <path
+        android:fillColor="#132030"
+        android:pathData="M0,0H108V62L0,88Z" />
+    <path
+        android:fillColor="#18293D"
+        android:pathData="M36,0H108V46L58,0Z" />
+
+    <!-- Minimalist blueprint grid lines -->
+    <path
+        android:strokeColor="#22364F"
+        android:strokeWidth="0.6"
+        android:pathData="M24,0V108 M54,0V108 M84,0V108 M0,24H108 M0,54H108 M0,84H108" />
+
+    <!-- Technical corner framing marks -->
+    <path
+        android:strokeColor="#2F4B6E"
+        android:strokeWidth="1.0"
+        android:pathData="M18,26V18H26 M82,18H90V26 M18,82V90H26 M82,90H90V82" />
+</vector>
