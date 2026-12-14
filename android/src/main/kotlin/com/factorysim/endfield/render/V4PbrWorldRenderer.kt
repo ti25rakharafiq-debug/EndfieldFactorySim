@@ -411,7 +411,7 @@ class V4PbrWorldRenderer(
     }
 
     private fun machineYawOf(type: MachineType, direction: Direction, procedural: Boolean): Float {
-        val offset = if (procedural) 0f else V4AssetManager.getYawOffsetDeg(type).toFloat()
+        val offset = if (procedural) 0f else assets.getYawOffsetDeg(type)
         return yawOf(direction) + offset
     }
 
@@ -483,8 +483,8 @@ class V4PbrWorldRenderer(
         for (material in instance.materials) {
             val id = (material.id ?: "").lowercase()
             val key = keys.firstOrNull { id.contains(it) } ?: continue
-            var emissive = material.get(ColorAttribute.Emissive) as? ColorAttribute
-            if (emissive == null || emissive.color.r + emissive.color.g + emissive.color.b < 0.01f) {
+            val existing = material.get(ColorAttribute.Emissive) as? ColorAttribute
+            val emissive: ColorAttribute = if (existing == null || existing.color.r + existing.color.g + existing.color.b < 0.01f) {
                 val c = when (key) {
                     "glow_amber" -> Color(1f, 0.55f, 0.08f, 1f)
                     "glow_green" -> Color(0.1f, 0.95f, 0.45f, 1f)
@@ -492,8 +492,9 @@ class V4PbrWorldRenderer(
                     "glow_blue" -> Color(0.2f, 0.65f, 1f, 1f)
                     else -> Color(0.3f, 0.85f, 0.9f, 1f)
                 }
-                emissive = ColorAttribute.createEmissive(c)
-                material.set(emissive)
+                ColorAttribute.createEmissive(c).also { material.set(it) }
+            } else {
+                existing
             }
             result.add(Glow(emissive.color, Color(emissive.color)))
         }
