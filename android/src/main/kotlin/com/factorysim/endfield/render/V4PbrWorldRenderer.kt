@@ -22,13 +22,16 @@ import com.badlogic.gdx.graphics.g3d.decals.CameraGroupStrategy
 import com.badlogic.gdx.graphics.g3d.decals.Decal
 import com.badlogic.gdx.graphics.g3d.decals.DecalBatch
 import com.badlogic.gdx.graphics.g3d.environment.DirectionalLight
+import com.badlogic.gdx.graphics.g3d.model.Node
 import com.badlogic.gdx.graphics.g3d.utils.ModelBuilder
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import com.badlogic.gdx.math.MathUtils
+import com.badlogic.gdx.math.Quaternion
 import com.badlogic.gdx.math.Vector3
 import com.badlogic.gdx.utils.Disposable
 import com.factorysim.endfield.core.AndonState
 import com.factorysim.endfield.core.BottleneckStatus
+import com.factorysim.endfield.core.CheatFlags
 import com.factorysim.endfield.core.Direction
 import com.factorysim.endfield.core.MachineCategory
 import com.factorysim.endfield.core.MachineType
@@ -39,6 +42,7 @@ import com.factorysim.endfield.core.V4AssetManager
 import com.factorysim.endfield.core.WorkerType
 import com.factorysim.endfield.core.andonAt
 import com.factorysim.endfield.core.workerAt
+import com.factorysim.endfield.logistics.LogisticsManager
 import com.factorysim.endfield.logistics.LogisticsNode
 import com.factorysim.endfield.machines.MachineEntity
 import com.factorysim.endfield.world.GridCoord
@@ -75,7 +79,14 @@ class V4PbrWorldRenderer(
         private const val MAX_BONES = 24
         private const val SHADOW_MAP = 2048
         private const val FLOOR_TILE_SIZE = 4f
-        private const val BELT_SCROLL_SPEED = 0.22f
+        private const val BELT_SPEED = 0.68f
+        private const val FAST_SPEED = 1.45f
+        /** Ubah ke -1f bila tekstur sabuk terlihat berjalan terbalik. */
+        private const val BELT_UV_SIGN = 1f
+        /** Offset awal non-nol agar varian shader transform UV ikut dikompilasi. */
+        private const val UV_EPSILON = 0.0001f
+        private const val TUNNEL_ITEM_Y = -0.35f
+        private const val TUNNEL_EXIT_YAW = 180f
 
         private const val GROUND_Y = 0.01f
         private const val BEACON_DX = 0.36f
@@ -93,15 +104,6 @@ class V4PbrWorldRenderer(
         private const val PROP_ROBOT = "worker_robot"
 
         private const val MAX_PARTICLES = 520
-        private const val GLB_LOGISTICS_YAW_OFFSET = 90.0f
-
-        private val LOGISTICS_GLB_TYPES: Set<MachineType> = EnumSet.of(
-            MachineType.CONVEYOR,
-            MachineType.FAST_CONVEYOR,
-            MachineType.UNDERGROUND_BELT,
-            MachineType.SPLITTER,
-            MachineType.MERGER
-        )
 
         /** Only these get a ground Andon beacon + a worker. Utility / Storage / Belts never do. */
         private val PRODUCTION_TYPES: Set<MachineType> = EnumSet.of(
@@ -109,6 +111,13 @@ class V4PbrWorldRenderer(
             MachineType.CHEMICAL_MIXER, MachineType.ASSEMBLER,
             MachineType.QC_STATION, MachineType.INCINERATOR
         )
+
+        private val OPEN_TABLE_TYPES: Set<MachineType> = EnumSet.of(
+            MachineType.ASSEMBLER, MachineType.QC_STATION, MachineType.PACKAGING_MACHINE
+        )
+
+        private val MACHINE_GLOW_KEYS = listOf("glow_amber", "glow_blue", "screen")
+        private val LOGISTICS_GLOW_KEYS = listOf("glow_amber", "glow_green", "glow_red")
     }
 
     // ------------------------------------------------------------------ public state (frozen contract)
@@ -119,6 +128,8 @@ class V4PbrWorldRenderer(
     var ghost: GhostPreview? = null
     var dragGhostPath: List<Pair<GridCoord, Direction>> = emptyList()
     var powerCoverageTiles: Collection<GridCoord> = emptyList()
+    /** Pasang dari pemilik renderer; bila null dipakai pencarian tunnel lokal. */
+    var logisticsManager: LogisticsManager? = null
 
     // ------------------------------------------------------------------ PBR pipeline
 
@@ -158,6 +169,9 @@ class V4PbrWorldRenderer(
     private var floorAttached = false
 
     // dynamic visuals
+    private class Glow(val color: Color, val base: Color)
+    private class Joint(val node: Node, val base: Quaternion)
+
     private class MachineVisual(val scene: Scene, val procedural: Boolean) {
         var stamp = 0
         var clock = 0f
@@ -171,6 +185,8 @@ class V4PbrWorldRenderer(
         var workerRig: WorkerRig? = null
         var workerType: WorkerType? = null
         val fxAcc = FloatArray(3)
+        var glows: List<Glow> = emptyList()
+        var joints: List<Joint?> = emptyList()
     }
 
     private class NodeVisual(val scene: Scene, val procedural: Boolean, val exit: Boolean) {
@@ -178,6 +194,7 @@ class V4PbrWorldRenderer(
         var sceneAttached = true
         var scrollOffset = 0f
         var scrollTextures: List<TextureAttribute> = emptyList()
+        var glows: List<Glow> = emptyList()
     }
 
     private val machineVisuals = HashMap<MachineEntity, MachineVisual>()
@@ -185,6 +202,7 @@ class V4PbrWorldRenderer(
     private val ghostInstances = HashMap<Pair<MachineType, Boolean>, ModelInstance>()
     private val itemInstances = HashMap<MaterialId, ModelInstance>()
     private var beltTreadTexture: Texture? = null
+    private val tmpQuat = Quaternion()
 
     // particles
     private val fx = Fx()
@@ -263,12 +281,14 @@ class V4PbrWorldRenderer(
             val z = node.coord.z + 0.5f
             if (visible(x, z)) renderItems(node, x, z)
         }
+        renderWorkbenchItems(machines)
         renderGhost()
         renderDragPath()
         plainBatch.end()
 
         fx.render()
         renderOverlays(logisticsNodes)
+        renderTunnelLinks(logisticsNodes)
     }
 
     // ------------------------------------------------------------------ theme / lighting
@@ -391,7 +411,7 @@ class V4PbrWorldRenderer(
     }
 
     private fun machineYawOf(type: MachineType, direction: Direction, procedural: Boolean): Float {
-        val offset = if (!procedural && type in LOGISTICS_GLB_TYPES) GLB_LOGISTICS_YAW_OFFSET else 0f
+        val offset = if (procedural) 0f else V4AssetManager.getYawOffsetDeg(type).toFloat()
         return yawOf(direction) + offset
     }
 
@@ -401,9 +421,11 @@ class V4PbrWorldRenderer(
         z: Float,
         facing: Direction,
         type: MachineType,
-        procedural: Boolean = false
+        procedural: Boolean = false,
+        extraYaw: Float = 0f
     ) {
-        instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, machineYawOf(type, facing, procedural))
+        instance.transform.idt().translate(x, 0f, z)
+            .rotate(Vector3.Y, machineYawOf(type, facing, procedural) + extraYaw)
     }
 
     /** Places an object at a local offset of the machine's tile, rotated together with `machine.facing`. */
@@ -450,8 +472,36 @@ class V4PbrWorldRenderer(
             pbrify(inst)
             MachineVisual(Scene(inst), true)
         }
+        // glow disiapkan sebelum addScene agar shader menyertakan emissive
+        visual.glows = collectGlows(visual.scene.modelInstance, MACHINE_GLOW_KEYS)
         sceneManager.addScene(visual.scene, false)
         return visual
+    }
+
+    private fun collectGlows(instance: ModelInstance, keys: List<String>): List<Glow> {
+        val result = ArrayList<Glow>()
+        for (material in instance.materials) {
+            val id = (material.id ?: "").lowercase()
+            val key = keys.firstOrNull { id.contains(it) } ?: continue
+            var emissive = material.get(ColorAttribute.Emissive) as? ColorAttribute
+            if (emissive == null || emissive.color.r + emissive.color.g + emissive.color.b < 0.01f) {
+                val c = when (key) {
+                    "glow_amber" -> Color(1f, 0.55f, 0.08f, 1f)
+                    "glow_green" -> Color(0.1f, 0.95f, 0.45f, 1f)
+                    "glow_red" -> Color(1f, 0.15f, 0.1f, 1f)
+                    "glow_blue" -> Color(0.2f, 0.65f, 1f, 1f)
+                    else -> Color(0.3f, 0.85f, 0.9f, 1f)
+                }
+                emissive = ColorAttribute.createEmissive(c)
+                material.set(emissive)
+            }
+            result.add(Glow(emissive.color, Color(emissive.color)))
+        }
+        return result
+    }
+
+    private fun applyGlow(glows: List<Glow>, k: Float) {
+        for (g in glows) g.color.set(g.base.r * k, g.base.g * k, g.base.b * k, 1f)
     }
 
     private fun disposeMachineVisual(v: MachineVisual) {
@@ -490,11 +540,19 @@ class V4PbrWorldRenderer(
         val inView = visible(x, z)
         v.sceneAttached = setSceneAttached(v.scene, v.sceneAttached, inView)
         place(instance, x, z, machine.facing, machine.type, v.procedural)
+        machine.updateAnimation(delta)
         if (v.procedural) {
             modelFactory.animate(instance, v.clock + (machine.coord.x * 7 + machine.coord.z * 13) * 0.1f)
         } else {
             v.scene.animationController?.paused = !working
+            applyMechanicalMotion(instance, machine)
         }
+        val glowLevel = when {
+            !machine.isPowered -> 0.08f
+            machine.isAnimating -> 1.05f + 0.55f * MathUtils.sin(machine.animClockSec * MathUtils.PI2 * 1.2f)
+            else -> 0.65f
+        }
+        applyGlow(v.glows, glowLevel)
 
         if (machine.type in PRODUCTION_TYPES) {
             updateBeacon(v, machine, x, z)
@@ -506,6 +564,32 @@ class V4PbrWorldRenderer(
         }
 
         if (working && inView) emitParticles(v, machine, x, z, delta)
+    }
+
+    /** Gerak seluruh badan mesin karena GLB hanya punya satu mesh tanpa animasi. */
+    private fun applyMechanicalMotion(instance: ModelInstance, machine: MachineEntity) {
+        val blend = machine.animBlend
+        if (blend <= 0f) return
+        val phase = machine.animClockSec * MathUtils.PI2
+        val t = instance.transform
+        when (machine.type) {
+            MachineType.CRUSHER -> t.translate(
+                MathUtils.sin(phase * 7f) * 0.012f * blend,
+                kotlin.math.abs(MathUtils.sin(phase * 3f)) * 0.018f * blend,
+                MathUtils.cos(phase * 5f) * 0.008f * blend
+            )
+            MachineType.MOLDING_MACHINE, MachineType.PACKAGING_MACHINE -> {
+                val press = kotlin.math.abs(MathUtils.sin(phase * 0.8f))
+                val squash = press * press * press * 0.06f * blend
+                t.scale(1f + squash * 0.35f, 1f - squash, 1f + squash * 0.35f)
+            }
+            MachineType.CHEMICAL_MIXER -> t.rotate(Vector3.Y, MathUtils.sin(phase * 1.5f) * 3f * blend)
+            MachineType.SMELTER, MachineType.INCINERATOR -> {
+                val breathe = MathUtils.sin(phase * 0.9f) * 0.018f * blend
+                t.scale(1f + breathe, 1f + breathe, 1f + breathe)
+            }
+            else -> t.translate(0f, kotlin.math.abs(MathUtils.sin(phase * 1.4f)) * 0.022f * blend, 0f)
+        }
     }
 
     // ------------------------------------------------------------------ ground Andon beacon
@@ -605,10 +689,14 @@ class V4PbrWorldRenderer(
                 startFirstAnimation(scene)
                 v.worker = scene
                 v.workerRig = null
+                v.joints = (1..6).map { i ->
+                    scene.modelInstance.getNode("joint_$i", true)?.let { Joint(it, Quaternion(it.rotation)) }
+                }
             } else {
                 val rig = realistic.createWorkerRig(assignment.type)
                 v.worker = Scene(rig.instance)
                 v.workerRig = rig
+                v.joints = emptyList()
             }
             v.workerType = assignment.type
             sceneManager.addScene(v.worker, false)
@@ -633,28 +721,50 @@ class V4PbrWorldRenderer(
             rig.animate(time + seed, active, assignment.isFatigued, broken)
         } else {
             scene.animationController?.paused = !active
+            if (assignment.type != WorkerType.HUMAN) animateRobotJoints(v, scene, machine, broken)
         }
+    }
+
+    private fun animateRobotJoints(v: MachineVisual, scene: Scene, machine: MachineEntity, broken: Boolean) {
+        if (v.joints.all { it == null }) return
+        val blend = if (broken) 0f else machine.animBlend
+        val phase = machine.animClockSec * MathUtils.PI2 * 0.7f
+        for ((i, joint) in v.joints.withIndex()) {
+            if (joint == null) continue
+            // joint_1/4/6 berputar pada sumbu Y, joint_2/3/5 menekuk pada sumbu X
+            val yawJoint = i == 0 || i == 3 || i == 5
+            val amplitude = when (i) {
+                0 -> 28f
+                1 -> 16f
+                2 -> 22f
+                3 -> 30f
+                4 -> 20f
+                else -> 45f
+            }
+            val angle = MathUtils.sin(phase * (if (i >= 3) 2f else 1f) + i * 0.9f) * amplitude * blend
+            tmpQuat.setFromAxis(if (yawJoint) Vector3.Y else Vector3.X, angle)
+            joint.node.rotation.set(joint.base).mul(tmpQuat)
+        }
+        scene.modelInstance.calculateTransforms()
     }
 
     // ------------------------------------------------------------------ logistics (belts, splitters, tunnels)
 
     private fun createNodeVisual(node: LogisticsNode, exit: Boolean): NodeVisual {
-        val asset = if (exit) null else assets.getMachineScene(node.type)
+        val asset = assets.getMachineScene(node.type)
         val visual = if (asset != null) {
             val scene = Scene(asset.scene).also { startFirstAnimation(it) }
-            NodeVisual(scene, false, exit).also {
-                it.scrollTextures = cloneBeltTextureAttributes(scene.modelInstance)
-                applyLogisticsEmissive(scene.modelInstance, node.type)
-            }
+            NodeVisual(scene, false, exit)
         } else {
             val model = if (exit) modelFactory.getUndergroundExitModel() else modelFactory.getMachineModel(node.type)
             val inst = ModelInstance(model)
             pbrify(inst)
-            NodeVisual(Scene(inst), true, exit).also {
-                it.scrollTextures = cloneBeltTextureAttributes(inst)
-                applyLogisticsEmissive(inst, node.type)
-            }
+            NodeVisual(Scene(inst), true, exit)
         }
+        val instance = visual.scene.modelInstance
+        visual.scrollTextures = cloneBeltTextureAttributes(instance, visual.procedural)
+        applyLogisticsEmissive(instance, node.type)
+        visual.glows = collectGlows(instance, LOGISTICS_GLOW_KEYS)
         sceneManager.addScene(visual.scene, false)
         return visual
     }
@@ -683,20 +793,28 @@ class V4PbrWorldRenderer(
         return tex
     }
 
-    private fun cloneBeltTextureAttributes(instance: ModelInstance): List<TextureAttribute> {
+    private fun cloneBeltTextureAttributes(instance: ModelInstance, procedural: Boolean): List<TextureAttribute> {
         val scrolling = ArrayList<TextureAttribute>()
         val tread = ensureBeltTreadTexture()
-        for (material in instance.materials) {
-            val id = (material.id ?: "").lowercase()
+        val belts = instance.materials.filter { m ->
+            val id = (m.id ?: "").lowercase()
+            id.contains("rubber") || id.contains("belt")
+        }
+        // model prosedural tanpa material bernama rubber: geser material bertekstur apa pun
+        val targets: Iterable<Material> = if (belts.isEmpty() && procedural) instance.materials else belts
+        for (material in targets) {
             var baseColor = material.get(PBRTextureAttribute.BaseColorTexture) as? TextureAttribute
-            var diffuse = material.get(TextureAttribute.Diffuse) as? TextureAttribute
-            if (baseColor == null && diffuse == null && (id.contains("rubber") || id.contains("belt"))) {
+            val diffuse = material.get(TextureAttribute.Diffuse) as? TextureAttribute
+            if (baseColor == null && diffuse == null && material in belts) {
                 val attr = PBRTextureAttribute(PBRTextureAttribute.BaseColorTexture, tread)
                 material.set(attr)
                 baseColor = attr
             }
             for (attribute in listOfNotNull(baseColor, diffuse).distinct()) {
                 val copy = attribute.copy() as TextureAttribute
+                copy.textureDescription.uWrap = Texture.TextureWrap.Repeat
+                copy.textureDescription.vWrap = Texture.TextureWrap.Repeat
+                copy.offsetV = UV_EPSILON
                 material.set(copy)
                 scrolling.add(copy)
             }
@@ -724,7 +842,7 @@ class V4PbrWorldRenderer(
 
     private fun syncLogistics(nodes: Collection<LogisticsNode>, delta: Float) {
         for (node in nodes) {
-            val exit = node.type == MachineType.UNDERGROUND_BELT && isTunnelExit(node)
+            val exit = node.type == MachineType.UNDERGROUND_BELT && isExit(node)
             var v = nodeVisuals[node]
             if (v == null || v.exit != exit) {
                 if (v != null) removeScene(v.scene)
@@ -737,16 +855,25 @@ class V4PbrWorldRenderer(
             val z = node.coord.z + 0.5f
             val inView = visible(x, z)
             v.sceneAttached = setSceneAttached(v.scene, v.sceneAttached, inView)
-            place(instance, x, z, node.facing, node.type, v.procedural)
-            if (inView && v.scrollTextures.isNotEmpty()) {
-                val speed = if (node.type == MachineType.FAST_CONVEYOR) 2f else 1f
-                v.scrollOffset = (v.scrollOffset + delta * BELT_SCROLL_SPEED * speed) % 1f
+            val flipped = v.exit && !v.procedural
+            place(instance, x, z, node.facing, node.type, v.procedural, if (flipped) TUNNEL_EXIT_YAW else 0f)
+
+            // fase sabuk tetap maju di luar layar; berhenti saat macet
+            if (!node.isJammed) {
+                val speed = if (node.type == MachineType.FAST_CONVEYOR) FAST_SPEED else BELT_SPEED
+                v.scrollOffset = (v.scrollOffset + delta * speed * CheatFlags.simSpeedMultiplier.toFloat()) % 1f
+            }
+            if (inView) {
+                // model yang diputar 180 derajat harus digeser ke arah sebaliknya
+                val sign = if (flipped) -BELT_UV_SIGN else BELT_UV_SIGN
                 for (attribute in v.scrollTextures) {
                     attribute.offsetU = 0f
-                    attribute.offsetV = v.scrollOffset
+                    attribute.offsetV = UV_EPSILON + v.scrollOffset * sign
                 }
             }
             if (v.procedural) modelFactory.animate(instance, time)
+            val phase = node.coord.x * 0.37f + node.coord.z * 0.61f
+            applyGlow(v.glows, 1f + 0.5f * MathUtils.sin(time * 4f + phase))
         }
         if (nodeVisuals.size > nodes.size) {
             val it = nodeVisuals.entries.iterator()
@@ -760,35 +887,84 @@ class V4PbrWorldRenderer(
         }
     }
 
-    /** An underground belt with no partner ahead but one behind is drawn as the exit. */
-    private fun isTunnelExit(node: LogisticsNode): Boolean =
-        !hasTunnelPartner(node, node.facing) && hasTunnelPartner(node, node.facing.opposite())
+    private fun isExit(node: LogisticsNode): Boolean {
+        val manager = logisticsManager
+        return if (manager != null) manager.isTunnelExit(node)
+        else findLocalPartner(node, node.facing) == null && findLocalPartner(node, node.facing.opposite()) != null
+    }
 
-    private fun hasTunnelPartner(node: LogisticsNode, search: Direction): Boolean {
-        val grid = cameraController.grid ?: return false
+    private fun pairedNode(node: LogisticsNode): LogisticsNode? {
+        val manager = logisticsManager
+        return if (manager != null) manager.findPairedTunnelNode(node)
+        else findLocalPartner(node, node.facing) ?: findLocalPartner(node, node.facing.opposite())
+    }
+
+    private fun findLocalPartner(node: LogisticsNode, search: Direction): LogisticsNode? {
+        val grid = cameraController.grid ?: return null
         var coord = node.coord
         repeat(TUNNEL_RANGE) {
             coord = coord.step(search)
             val other = grid.getCell(coord)?.logistics
             if (other != null && other.type == MachineType.UNDERGROUND_BELT && other.facing == node.facing) {
-                return true
+                return other
             }
         }
-        return false
+        return null
     }
 
     private fun renderItems(node: LogisticsNode, x: Float, z: Float) {
         for (item in node.itemsOnBelt) {
             var progress = item.progress.coerceIn(0f, 1f)
             if (node.type == MachineType.SPLITTER) progress = min(progress, 0.5f)
-            val travel = if (progress < 0.5f) item.entryDirection else node.facing
-            val offset = progress - 0.5f
+            val entry = item.entryDirection
             val instance = itemInstances.getOrPut(item.material) {
                 ModelInstance(modelFactory.getItemModel(item.material))
             }
+            val px: Float
+            val pz: Float
+            val yaw: Float
+            if (entry != node.facing && progress in 0.25f..0.75f) {
+                // Bezier kuadratik: titik kontrol di pusat tile, tangen menyambung dengan lintasan lurus
+                val t = (progress - 0.25f) * 2f
+                val a = (1f - t) * (1f - t) * 0.25f
+                val b = t * t * 0.25f
+                px = x - entry.dx * a + node.facing.dx * b
+                pz = z - entry.dz * a + node.facing.dz * b
+                yaw = MathUtils.lerpAngleDeg(yawOf(entry), yawOf(node.facing), t)
+            } else {
+                val travel = if (progress < 0.5f) entry else node.facing
+                val offset = progress - 0.5f
+                px = x + travel.dx * offset
+                pz = z + travel.dz * offset
+                yaw = yawOf(travel)
+            }
+            var y = ITEM_Y
+            if (node.type == MachineType.UNDERGROUND_BELT) {
+                val exit = nodeVisuals[node]?.exit == true
+                if (!exit && progress > 0.5f) {
+                    y = MathUtils.lerp(ITEM_Y, TUNNEL_ITEM_Y, smoothstep((progress - 0.5f) * 2f))
+                } else if (exit && progress < 0.5f) {
+                    y = MathUtils.lerp(TUNNEL_ITEM_Y, ITEM_Y, smoothstep(progress * 2f))
+                }
+            }
+            instance.transform.idt().translate(px, y, pz).rotate(Vector3.Y, yaw)
+            plainBatch.render(instance, plainEnv)
+        }
+    }
+
+    private fun renderWorkbenchItems(machines: Collection<MachineEntity>) {
+        for (machine in machines) {
+            if (!machine.isCrafting || machine.type !in OPEN_TABLE_TYPES) continue
+            val material = machine.processingMaterial ?: continue
+            val x = machine.coord.x + 0.5f
+            val z = machine.coord.z + 0.5f
+            if (!visible(x, z)) continue
+            val instance = itemInstances.getOrPut(material) { ModelInstance(modelFactory.getItemModel(material)) }
+            // tinggi meja diperkirakan dari tinggi mesin; sesuaikan faktor 0.62f bila perlu
+            val y = modelFactory.getMachineHeight(machine.type) * 0.62f
             instance.transform.idt()
-                .translate(x + travel.dx * offset, ITEM_Y, z + travel.dz * offset)
-                .rotate(Vector3.Y, yawOf(travel))
+                .translate(x, y, z)
+                .rotate(Vector3.Y, yawOf(machine.facing) + machine.animClockSec * 90f)
             plainBatch.render(instance, plainEnv)
         }
     }
@@ -1061,8 +1237,7 @@ class V4PbrWorldRenderer(
             if (!visible(x, z)) continue
             val fx = node.facing.dx.toFloat()
             val fz = node.facing.dz.toFloat()
-            val speed = if (node.type == MachineType.FAST_CONVEYOR) 2.4f else 1.2f
-            val phase = (time * speed) % 1f
+            val phase = nodeVisuals[node]?.scrollOffset ?: 0f
 
             when (node.type) {
                 MachineType.CONVEYOR, MachineType.FAST_CONVEYOR -> {
@@ -1154,6 +1329,45 @@ class V4PbrWorldRenderer(
 
         Gdx.gl.glDisable(GL20.GL_BLEND)
         Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
+    }
+
+    // ------------------------------------------------------------------ underground links
+
+    private fun renderTunnelLinks(logisticsNodes: Collection<LogisticsNode>) {
+        val selected = selectedTile
+        val hovered = ghost?.coord
+        if (selected == null && hovered == null) return
+        for (node in logisticsNodes) {
+            if (node.type != MachineType.UNDERGROUND_BELT) continue
+            if (node.coord != selected && node.coord != hovered) continue
+            val other = pairedNode(node) ?: continue
+            drawTunnelArc(node.coord, other.coord)
+        }
+    }
+
+    private fun drawTunnelArc(from: GridCoord, to: GridCoord) {
+        Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
+        Gdx.gl.glLineWidth(3f)
+        shapeRenderer.projectionMatrix = cameraController.camera.combined
+        shapeRenderer.identity()
+        shapeRenderer.begin(ShapeRenderer.ShapeType.Line)
+        shapeRenderer.setColor(0.2f, 0.85f, 1f, 1f)
+        val segments = 20
+        var px = from.x + 0.5f
+        var py = 0.3f
+        var pz = from.z + 0.5f
+        for (i in 1..segments) {
+            val t = i / segments.toFloat()
+            val nx = MathUtils.lerp(from.x + 0.5f, to.x + 0.5f, t)
+            val ny = 0.3f + MathUtils.sin(MathUtils.PI * t) * 0.9f
+            val nz = MathUtils.lerp(from.z + 0.5f, to.z + 0.5f, t)
+            shapeRenderer.line(px, py, pz, nx, ny, nz)
+            px = nx
+            py = ny
+            pz = nz
+        }
+        shapeRenderer.end()
+        Gdx.gl.glLineWidth(1f)
     }
 
     // ------------------------------------------------------------------ cleanup

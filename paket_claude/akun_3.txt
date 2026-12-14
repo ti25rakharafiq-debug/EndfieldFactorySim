@@ -1,0 +1,547 @@
+ROLE: Senior LibGDX 3D & GLTF Asset Orientation Engineer.
+TUGAS EKSKLUSIF AKUN 3 (JANGAN UBAH FILE DI LUAR DAFTAR FILE DI BAWAH):
+1. Konvensi arah dunia: NORTH(0,-1)=-Z, EAST(1,0)=+X, SOUTH(0,1)=+Z, WEST(-1,0)=-X.
+2. Pada V4AssetManager.kt:
+   - Aset GLB conveyor.glb, fast_conveyor.glb, splitter.glb, merger.glb, underground_belt.glb, molding_machine.glb, dan qc_station.glb memiliki sumbu memanjang di Z (-0.46..0.46), sedangkan arah EAST (+X) di dunia adalah rotasi Y=0. Terapkan koreksi rotasi offset Y (+90f atau -90f sesuai arah maju sabuk) serta normalisasi pivot pusat petak (X=0, Z=0, dasar Y=0) untuk model yang melayang/bergeser seperti chemical_mixer.glb, power_generator.glb, power_pole.glb, dan substation.glb.
+3. Pada FactoryWorldRenderer.kt:
+   - Haluskan pergerakan item saat berbelok 90 derajat (ganti lompatan sudut mendadak di progress == 0.5f dengan interpolasi busur/sudut halus pada rentang progress 0.30f..0.70f).
+   - Pastikan pintu keluar UNDERGROUND_BELT memutar tudungnya +180 derajat dibanding pintu masuk agar jalur keluar tidak tampak tersumbat.
+
+ATURAN OUTPUT & GIT (WAJIB DIPATUHI):
+- Output HANYA satu blok kode bash siap-paste di Termux, tanpa teks penjelasan apa pun.
+- Setiap file yang diubah WAJIB ditulis ulang utuh menggunakan heredoc single-quoted: cat << 'EOF' > <FILE_PATH_ASLI> ... EOF.
+- DILARANG menjalankan git add, git commit, atau git push. Biarkan perubahan di working tree.
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/core/V4AssetManager.kt
+================================================================================
+package com.factorysim.endfield.core
+
+import com.badlogic.gdx.Gdx
+import com.badlogic.gdx.assets.AssetLoaderParameters
+import com.badlogic.gdx.assets.AssetManager
+import com.badlogic.gdx.assets.loaders.TextureLoader
+import com.badlogic.gdx.audio.Music
+import com.badlogic.gdx.audio.Sound
+import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.utils.Disposable
+import net.mgsx.gltf.loaders.glb.GLBAssetLoader
+import net.mgsx.gltf.loaders.gltf.GLTFAssetLoader
+import net.mgsx.gltf.scene3d.scene.SceneAsset
+
+private const val TAG = "V4Assets"
+private const val FRAME_BUDGET_MS = 8
+private const val MAX_ERROR_STREAK = 20
+
+private const val DIR_MACHINES = "models/machines"
+private const val DIR_PROPS = "models/props"
+private const val DIR_TEXTURES = "textures"
+private const val DIR_AUDIO = "audio"
+
+private val PROP_NAMES = arrayOf("andon_ground", "worker_human", "worker_robot")
+private val TEXTURE_NAMES = arrayOf("floor_albedo", "floor_normal", "floor_roughness")
+private val MUSIC_NAMES = arrayOf("ambient_factory", "machine_heavy", "machine_light")
+private val SOUND_NAMES = arrayOf("alarm_trip", "ui_build")
+
+/**
+ * Pemuat aset V4 asinkron. Semua aset bersifat opsional: file yang hilang atau
+ * rusak dicatat lalu dilewati, dan getter mengembalikan null.
+ * Panggil seluruh method dari GL thread.
+ */
+class V4AssetManager : Disposable {
+
+    private val manager = AssetManager()
+    private val missing = LinkedHashSet<String>()
+    private val failed = LinkedHashSet<String>()
+    private var queued = false
+    private var disposed = false
+    private var errorStreak = 0
+
+    var isLoaded: Boolean = false
+        private set
+
+    var progress: Float = 0f
+        private set
+
+    val missingAssets: Set<String> get() = missing
+    val failedAssets: Set<String> get() = failed
+
+    init {
+        manager.setLoader(SceneAsset::class.java, ".gltf", GLTFAssetLoader())
+        manager.setLoader(SceneAsset::class.java, ".glb", GLBAssetLoader())
+        manager.setErrorListener { asset, error ->
+            failed.add(asset.fileName)
+            Gdx.app?.error(TAG, "Gagal memuat ${asset.fileName}: ${error.message}")
+        }
+    }
+
+    fun queueAll() {
+        if (queued || disposed) return
+        queued = true
+
+        for (type in MachineType.values()) {
+            enqueue(machinePath(type), SceneAsset::class.java)
+        }
+        for (name in PROP_NAMES) {
+            enqueue("$DIR_PROPS/$name.glb", SceneAsset::class.java)
+        }
+        for (name in TEXTURE_NAMES) {
+            val params = TextureLoader.TextureParameter().apply {
+                genMipMaps = true
+                minFilter = Texture.TextureFilter.MipMapLinearLinear
+                magFilter = Texture.TextureFilter.Linear
+                wrapU = Texture.TextureWrap.Repeat
+                wrapV = Texture.TextureWrap.Repeat
+            }
+            enqueue("$DIR_TEXTURES/$name.png", Texture::class.java, params)
+        }
+        for (name in MUSIC_NAMES) {
+            enqueue("$DIR_AUDIO/$name.wav", Music::class.java)
+        }
+        for (name in SOUND_NAMES) {
+            enqueue("$DIR_AUDIO/$name.wav", Sound::class.java)
+        }
+
+        if (missing.isNotEmpty()) {
+            Gdx.app?.log(TAG, "Aset opsional tidak ada (${missing.size}): ${missing.joinToString()}")
+        }
+    }
+
+    /** Memproses antrian dalam anggaran waktu per frame. True jika selesai. */
+    fun update(): Boolean {
+        if (disposed) return false
+        if (!queued) queueAll()
+        if (isLoaded) return true
+
+        val done = try {
+            val result = manager.update(FRAME_BUDGET_MS)
+            errorStreak = 0
+            result
+        } catch (t: Throwable) {
+            errorStreak++
+            Gdx.app?.error(TAG, "Kesalahan saat memuat aset: ${t.message}")
+            errorStreak >= MAX_ERROR_STREAK
+        }
+
+        if (done) {
+            isLoaded = true
+            progress = 1f
+        } else {
+            progress = maxOf(progress, manager.progress.coerceIn(0f, 0.999f))
+        }
+        return isLoaded
+    }
+
+    fun getMachineScene(type: MachineType): SceneAsset? =
+        fetch(machinePath(type), SceneAsset::class.java)
+
+    fun getPropScene(name: String): SceneAsset? =
+        fetch(resolve(DIR_PROPS, name, ".glb"), SceneAsset::class.java)
+
+    fun getTexture(path: String): Texture? =
+        fetch(resolve(DIR_TEXTURES, path, ".png"), Texture::class.java)
+
+    fun getSound(path: String): Sound? =
+        fetch(resolve(DIR_AUDIO, path, ".wav"), Sound::class.java)
+
+    fun getMusic(path: String): Music? =
+        fetch(resolve(DIR_AUDIO, path, ".wav"), Music::class.java)
+
+    private fun machinePath(type: MachineType): String {
+        val fileName = if (type == MachineType.PACKAGING_MACHINE) "packager" else type.name.lowercase()
+        return "$DIR_MACHINES/$fileName.glb"
+    }
+
+    private fun resolve(dir: String, name: String, ext: String): String {
+        var path = name.removePrefix("assets/")
+        if (!path.contains('/')) path = "$dir/$path"
+        if (!path.substringAfterLast('/').contains('.')) path += ext
+        return path
+    }
+
+    private fun <T : Any> enqueue(path: String, type: Class<T>, params: AssetLoaderParameters<T>? = null) {
+        try {
+            if (!Gdx.files.internal(path).exists()) {
+                missing.add(path)
+                return
+            }
+            manager.load(path, type, params)
+        } catch (t: Throwable) {
+            failed.add(path)
+            Gdx.app?.error(TAG, "Gagal mengantrikan $path: ${t.message}")
+        }
+    }
+
+    private fun <T : Any> fetch(path: String, type: Class<T>): T? {
+        if (disposed || path in failed || path in missing) return null
+        return try {
+            if (manager.isLoaded(path)) manager.get(path, type) else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    override fun dispose() {
+        if (disposed) return
+        disposed = true
+        isLoaded = false
+        try {
+            manager.dispose()
+        } catch (t: Throwable) {
+            Gdx.app?.error(TAG, "Kesalahan saat dispose: ${t.message}")
+        }
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/render/FactoryWorldRenderer.kt
+================================================================================
+package com.factorysim.endfield.render
+
+import com.badlogic.gdx.Gdx
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.GL20
+import com.badlogic.gdx.graphics.g3d.Environment
+import com.badlogic.gdx.graphics.g3d.ModelBatch
+import com.badlogic.gdx.graphics.g3d.ModelInstance
+import com.badlogic.gdx.graphics.g3d.attributes.BlendingAttribute
+import com.badlogic.gdx.graphics.g3d.attributes.ColorAttribute
+import com.badlogic.gdx.graphics.g3d.attributes.DepthTestAttribute
+import com.badlogic.gdx.graphics.g3d.attributes.TextureAttribute
+import com.badlogic.gdx.graphics.g3d.environment.DirectionalLight
+import com.badlogic.gdx.graphics.glutils.ShapeRenderer
+import com.badlogic.gdx.math.MathUtils
+import com.badlogic.gdx.math.Vector3
+import com.badlogic.gdx.utils.Disposable
+import com.factorysim.endfield.core.BottleneckStatus
+import com.factorysim.endfield.core.Direction
+import com.factorysim.endfield.core.MachineCategory
+import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.core.MaterialId
+import com.factorysim.endfield.core.UiThemeState
+import com.factorysim.endfield.logistics.LogisticsNode
+import com.factorysim.endfield.machines.MachineEntity
+import com.factorysim.endfield.world.GridCoord
+import kotlin.math.min
+
+class GhostPreview(val type: MachineType, val coord: GridCoord, val facing: Direction, val valid: Boolean)
+
+class FactoryWorldRenderer(private val cameraController: IsometricCameraController) : Disposable {
+
+    companion object {
+        private const val ITEM_Y = 0.27f
+        private const val TUNNEL_RANGE = 4
+        private const val DEFAULT_GRID = 32
+    }
+
+    private class AnimClock(var time: Float)
+
+    val modelFactory: ProceduralModelFactory = ProceduralModelFactory()
+
+    var selectedTile: GridCoord? = null
+    var ghost: GhostPreview? = null
+    var dragGhostPath: List<Pair<GridCoord, Direction>> = emptyList()
+    var powerCoverageTiles: Collection<GridCoord> = emptyList()
+
+    private var time = 0f
+    private val modelBatch = ModelBatch()
+    private val shapeRenderer = ShapeRenderer()
+    private val ambient = ColorAttribute(ColorAttribute.AmbientLight, 0.55f, 0.52f, 0.48f, 1f)
+    private val sun = DirectionalLight().set(0.62f, 0.56f, 0.46f, -0.55f, -1f, -0.35f)
+    private val fill = DirectionalLight().set(0.18f, 0.22f, 0.3f, 0.6f, -0.35f, 0.7f)
+    private val environment = Environment().apply {
+        set(ambient)
+        add(sun)
+        add(fill)
+    }
+
+    private var floorInstance: ModelInstance? = null
+    private var floorWidth = 0
+    private var floorDepth = 0
+    private val machineInstances = HashMap<MachineType, ModelInstance>()
+    private var tunnelExitInstance: ModelInstance? = null
+    private val ghostInstances = HashMap<Pair<MachineType, Boolean>, ModelInstance>()
+    private val itemInstances = HashMap<MaterialId, ModelInstance>()
+    private val haloInstances = HashMap<StatusHalo, ModelInstance>()
+    private val clocks = HashMap<MachineEntity, AnimClock>()
+
+    fun resize(width: Int, height: Int) {
+        cameraController.resize(width, height)
+    }
+
+    fun render(delta: Float, machines: Collection<MachineEntity>, logisticsNodes: Collection<LogisticsNode>) {
+        time += delta
+        cameraController.update(delta)
+        applyTheme()
+
+        Gdx.gl.glViewport(0, 0, Gdx.graphics.backBufferWidth, Gdx.graphics.backBufferHeight)
+        Gdx.gl.glDepthMask(true)
+        val coverage = if (Gdx.graphics.bufferFormat.coverageSampling) GL20.GL_COVERAGE_BUFFER_BIT_NV else 0
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT or GL20.GL_DEPTH_BUFFER_BIT or coverage)
+
+        modelBatch.begin(cameraController.camera)
+        modelBatch.render(floor(), environment)
+        for (machine in machines) renderMachine(machine, delta)
+        if (clocks.size > machines.size) clocks.keys.retainAll(machines.toHashSet())
+        for (node in logisticsNodes) {
+            val x = node.coord.x + 0.5f
+            val z = node.coord.z + 0.5f
+            if (!visible(x, z)) continue
+            renderNode(node, x, z)
+            renderItems(node, x, z)
+        }
+        renderGhost()
+        renderDragPath()
+        modelBatch.end()
+
+        renderOverlays()
+    }
+
+    private fun applyTheme() {
+        if (UiThemeState.isDarkTheme) {
+            Gdx.gl.glClearColor(0.075f, 0.07f, 0.08f, 1f)
+            ambient.color.set(0.34f, 0.35f, 0.42f, 1f)
+            sun.color.set(0.5f, 0.44f, 0.38f, 1f)
+            fill.color.set(0.18f, 0.24f, 0.38f, 1f)
+        } else {
+            Gdx.gl.glClearColor(0.87f, 0.84f, 0.78f, 1f)
+            ambient.color.set(0.55f, 0.52f, 0.48f, 1f)
+            sun.color.set(0.62f, 0.56f, 0.46f, 1f)
+            fill.color.set(0.18f, 0.22f, 0.3f, 1f)
+        }
+    }
+
+    private fun floor(): ModelInstance {
+        val width = cameraController.grid?.width ?: DEFAULT_GRID
+        val depth = cameraController.grid?.height ?: DEFAULT_GRID
+        val current = floorInstance
+        if (current != null && width == floorWidth && depth == floorDepth) return current
+        floorWidth = width
+        floorDepth = depth
+        return ModelInstance(modelFactory.getFloorModel(width, depth)).also { floorInstance = it }
+    }
+
+    private fun visible(x: Float, z: Float): Boolean =
+        cameraController.camera.frustum.sphereInFrustum(x, 0.6f, z, 1.2f)
+
+    private fun yawOf(direction: Direction): Float = when (direction) {
+        Direction.EAST -> 0f
+        Direction.NORTH -> 90f
+        Direction.WEST -> 180f
+        Direction.SOUTH -> -90f
+    }
+
+    private fun instanceOf(type: MachineType): ModelInstance =
+        machineInstances.getOrPut(type) { ModelInstance(modelFactory.getMachineModel(type)) }
+
+    private fun place(instance: ModelInstance, x: Float, z: Float, facing: Direction) {
+        instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, yawOf(facing))
+    }
+
+    private fun renderMachine(machine: MachineEntity, delta: Float) {
+        val x = machine.coord.x + 0.5f
+        val z = machine.coord.z + 0.5f
+        val status = machine.metrics.status
+        val working = status != BottleneckStatus.NO_POWER_GRAY &&
+            (machine.isCrafting || machine.type.category == MachineCategory.UTILITY)
+        val clock = clocks.getOrPut(machine) { AnimClock((machine.coord.x * 7 + machine.coord.z * 13) * 0.1f) }
+        if (working) clock.time += delta
+        if (!visible(x, z)) return
+
+        val instance = instanceOf(machine.type)
+        modelFactory.animate(instance, clock.time)
+        place(instance, x, z, machine.facing)
+        modelBatch.render(instance, environment)
+
+        val haloStatus = StatusHalo.from(status)
+        val halo = haloInstances.getOrPut(haloStatus) { ModelInstance(modelFactory.getHaloModel(haloStatus)) }
+        val bob = MathUtils.sin(time * 2.2f + x * 0.7f + z * 0.9f) * 0.04f
+        halo.transform.idt().translate(x, modelFactory.getMachineHeight(machine.type) + 0.28f + bob, z)
+        modelBatch.render(halo, environment)
+    }
+
+    private fun renderNode(node: LogisticsNode, x: Float, z: Float) {
+        val instance = if (node.type == MachineType.UNDERGROUND_BELT && isTunnelExit(node)) {
+            tunnelExitInstance
+                ?: ModelInstance(modelFactory.getUndergroundExitModel()).also { tunnelExitInstance = it }
+        } else {
+            instanceOf(node.type)
+        }
+        modelFactory.animate(instance, time)
+        place(instance, x, z, node.facing)
+        modelBatch.render(instance, environment)
+    }
+
+    /** An underground belt with no partner ahead but one behind is drawn as the exit. */
+    private fun isTunnelExit(node: LogisticsNode): Boolean =
+        !hasTunnelPartner(node, node.facing) && hasTunnelPartner(node, node.facing.opposite())
+
+    private fun hasTunnelPartner(node: LogisticsNode, search: Direction): Boolean {
+        val grid = cameraController.grid ?: return false
+        var coord = node.coord
+        repeat(TUNNEL_RANGE) {
+            coord = coord.step(search)
+            val other = grid.getCell(coord)?.logistics
+            if (other != null && other.type == MachineType.UNDERGROUND_BELT && other.facing == node.facing) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun renderItems(node: LogisticsNode, x: Float, z: Float) {
+        for (item in node.itemsOnBelt) {
+            var progress = item.progress.coerceIn(0f, 1f)
+            // A splitter only picks the branch on release, so its items wait at the hub.
+            if (node.type == MachineType.SPLITTER) progress = min(progress, 0.5f)
+            val travel = if (progress < 0.5f) item.entryDirection else node.facing
+            val offset = progress - 0.5f
+            val instance = itemInstances.getOrPut(item.material) {
+                ModelInstance(modelFactory.getItemModel(item.material))
+            }
+            instance.transform.idt()
+                .translate(x + travel.dx * offset, ITEM_Y, z + travel.dz * offset)
+                .rotate(Vector3.Y, yawOf(travel))
+            modelBatch.render(instance, environment)
+        }
+    }
+
+    private fun ghostInstance(type: MachineType, valid: Boolean): ModelInstance =
+        ghostInstances.getOrPut(Pair(type, valid)) {
+            val instance = ModelInstance(modelFactory.getMachineModel(type))
+            val tint = if (valid) Color(0.15f, 0.85f, 0.75f, 1f) else Color(1f, 0.25f, 0.18f, 1f)
+            for (material in instance.materials) {
+                material.remove(TextureAttribute.Diffuse)
+                material.set(ColorAttribute.createDiffuse(tint))
+                material.set(ColorAttribute.createEmissive(tint.r * 0.45f, tint.g * 0.45f, tint.b * 0.45f, 1f))
+                material.set(BlendingAttribute(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA, 0.5f))
+                material.set(DepthTestAttribute(GL20.GL_LEQUAL, false))
+            }
+            instance
+        }
+
+    private fun renderTranslucent(type: MachineType, valid: Boolean, coord: GridCoord, facing: Direction) {
+        val instance = ghostInstance(type, valid)
+        val opacity = 0.48f + 0.14f * MathUtils.sin(time * 5f)
+        for (material in instance.materials) {
+            (material.get(BlendingAttribute.Type) as? BlendingAttribute)?.opacity = opacity
+        }
+        modelFactory.animate(instance, time)
+        place(instance, coord.x + 0.5f, coord.z + 0.5f, facing)
+        modelBatch.render(instance, environment)
+    }
+
+    private fun renderGhost() {
+        val preview = ghost ?: return
+        renderTranslucent(preview.type, preview.valid, preview.coord, preview.facing)
+    }
+
+    /** The drag preview uses the express belt when the current ghost is one, otherwise the normal belt. */
+    private fun renderDragPath() {
+        val type = if (ghost?.type == MachineType.FAST_CONVEYOR) MachineType.FAST_CONVEYOR else MachineType.CONVEYOR
+        for ((coord, facing) in dragGhostPath) {
+            renderTranslucent(type, isFree(coord), coord, facing)
+        }
+    }
+
+    private fun isFree(coord: GridCoord): Boolean = cameraController.grid?.canPlace(coord) ?: true
+
+    private fun beginFloorLayer(height: Float) {
+        shapeRenderer.identity()
+        shapeRenderer.rotate(1f, 0f, 0f, 90f)
+        shapeRenderer.translate(0f, 0f, -height)
+        shapeRenderer.begin(ShapeRenderer.ShapeType.Filled)
+    }
+
+    private fun frame(x: Float, z: Float, size: Float, thickness: Float) {
+        shapeRenderer.rect(x, z, size, thickness)
+        shapeRenderer.rect(x, z + size - thickness, size, thickness)
+        shapeRenderer.rect(x, z + thickness, thickness, size - 2f * thickness)
+        shapeRenderer.rect(x + size - thickness, z + thickness, thickness, size - 2f * thickness)
+    }
+
+    private fun arrow(coord: GridCoord, facing: Direction) {
+        val cx = coord.x + 0.5f
+        val cz = coord.z + 0.5f
+        val fx = facing.dx.toFloat()
+        val fz = facing.dz.toFloat()
+        shapeRenderer.triangle(
+            cx + fx * 0.3f, cz + fz * 0.3f,
+            cx - fx * 0.1f - fz * 0.2f, cz - fz * 0.1f + fx * 0.2f,
+            cx - fx * 0.1f + fz * 0.2f, cz - fz * 0.1f - fx * 0.2f
+        )
+    }
+
+    private fun renderOverlays() {
+        val preview = ghost
+        val cursor = selectedTile
+        if (powerCoverageTiles.isEmpty() && preview == null && cursor == null && dragGhostPath.isEmpty()) return
+
+        Gdx.gl.glEnable(GL20.GL_BLEND)
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST)
+        Gdx.gl.glDepthFunc(GL20.GL_LEQUAL)
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE)
+        shapeRenderer.projectionMatrix = cameraController.camera.combined
+
+        if (powerCoverageTiles.isNotEmpty()) {
+            beginFloorLayer(0.025f)
+            for (tile in powerCoverageTiles) {
+                shapeRenderer.setColor(0.1f, 0.65f, 0.95f, 0.18f)
+                shapeRenderer.rect(tile.x.toFloat(), tile.z.toFloat(), 1f, 1f)
+                shapeRenderer.setColor(0.05f, 0.5f, 0.85f, 0.55f)
+                frame(tile.x.toFloat(), tile.z.toFloat(), 1f, 0.025f)
+            }
+            shapeRenderer.end()
+        }
+
+        if (preview != null || dragGhostPath.isNotEmpty()) {
+            beginFloorLayer(0.04f)
+            if (preview != null) {
+                tileColor(preview.valid)
+                shapeRenderer.rect(preview.coord.x.toFloat(), preview.coord.z.toFloat(), 1f, 1f)
+            }
+            for ((coord, _) in dragGhostPath) {
+                tileColor(isFree(coord))
+                shapeRenderer.rect(coord.x.toFloat(), coord.z.toFloat(), 1f, 1f)
+            }
+            shapeRenderer.end()
+
+            beginFloorLayer(0.18f)
+            shapeRenderer.setColor(1f, 1f, 1f, 0.9f)
+            if (preview != null) arrow(preview.coord, preview.facing)
+            for ((coord, facing) in dragGhostPath) arrow(coord, facing)
+            shapeRenderer.end()
+        }
+
+        if (cursor != null) {
+            beginFloorLayer(0.06f)
+            val pulse = 0.7f + 0.3f * MathUtils.sin(time * 6f)
+            shapeRenderer.setColor(1f, 0.55f, 0.05f, pulse)
+            frame(cursor.x - 0.03f, cursor.z - 0.03f, 1.06f, 0.08f)
+            shapeRenderer.end()
+        }
+
+        Gdx.gl.glDisable(GL20.GL_BLEND)
+        Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
+    }
+
+    private fun tileColor(valid: Boolean) {
+        if (valid) {
+            shapeRenderer.setColor(0.1f, 0.8f, 0.45f, 0.35f)
+        } else {
+            shapeRenderer.setColor(0.95f, 0.2f, 0.15f, 0.4f)
+        }
+    }
+
+    override fun dispose() {
+        modelBatch.dispose()
+        shapeRenderer.dispose()
+        machineInstances.clear()
+        ghostInstances.clear()
+        itemInstances.clear()
+        haloInstances.clear()
+        clocks.clear()
+        modelFactory.dispose()
+    }
+}

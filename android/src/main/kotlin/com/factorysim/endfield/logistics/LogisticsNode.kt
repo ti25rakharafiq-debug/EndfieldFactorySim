@@ -9,6 +9,9 @@ import com.factorysim.endfield.machines.MachineEntity
 import com.factorysim.endfield.world.GridCoord
 import java.util.concurrent.atomic.AtomicLong
 
+/** Item travelling underground; owned by the tunnel entrance until the exit takes it. */
+internal class TunnelTransit(val item: ConveyorItem, var remainingSec: Float)
+
 class LogisticsNode(val coord: GridCoord, val type: MachineType, var facing: Direction) {
 
     val itemsOnBelt: MutableList<ConveyorItem> = mutableListOf()
@@ -20,6 +23,9 @@ class LogisticsNode(val coord: GridCoord, val type: MachineType, var facing: Dir
     var nextNode: LogisticsNode? = null
     var targetMachine: MachineEntity? = null
     var metrics: MachineMetrics = MachineMetrics()
+
+    /** FIFO transit buffer, only used by an UNDERGROUND_BELT entrance. */
+    internal val tunnelTransit: MutableList<TunnelTransit> = mutableListOf()
 
     internal var blockedSec = 0f
     internal var outputCursor = 0

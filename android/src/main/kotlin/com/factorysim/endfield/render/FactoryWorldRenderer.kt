@@ -21,19 +21,34 @@ import com.factorysim.endfield.core.MachineCategory
 import com.factorysim.endfield.core.MachineType
 import com.factorysim.endfield.core.MaterialId
 import com.factorysim.endfield.core.UiThemeState
+import com.factorysim.endfield.logistics.LogisticsManager
 import com.factorysim.endfield.logistics.LogisticsNode
 import com.factorysim.endfield.machines.MachineEntity
 import com.factorysim.endfield.world.GridCoord
+import kotlin.math.atan2
 import kotlin.math.min
 
 class GhostPreview(val type: MachineType, val coord: GridCoord, val facing: Direction, val valid: Boolean)
 
-class FactoryWorldRenderer(private val cameraController: IsometricCameraController) : Disposable {
+/**
+ * Model di sini prosedural (sudah menghadap +X), sehingga koreksi yaw GLB dari
+ * V4AssetManager.getYawOffsetDeg tidak diterapkan di renderer ini.
+ *
+ * Isi [logisticsManager] agar status pintu keluar terowongan diambil dari
+ * LogisticsManager; selama null, renderer memindai grid sendiri.
+ */
+class FactoryWorldRenderer(
+    private val cameraController: IsometricCameraController,
+    var logisticsManager: LogisticsManager? = null
+) : Disposable {
 
     companion object {
         private const val ITEM_Y = 0.27f
         private const val TUNNEL_RANGE = 4
         private const val DEFAULT_GRID = 32
+        private const val TURN_START = 0.25f
+        private const val TURN_END = 0.75f
+        private const val TUNNEL_EXIT_YAW = 180f
     }
 
     private class AnimClock(var time: Float)
@@ -136,8 +151,8 @@ class FactoryWorldRenderer(private val cameraController: IsometricCameraControll
     private fun instanceOf(type: MachineType): ModelInstance =
         machineInstances.getOrPut(type) { ModelInstance(modelFactory.getMachineModel(type)) }
 
-    private fun place(instance: ModelInstance, x: Float, z: Float, facing: Direction) {
-        instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, yawOf(facing))
+    private fun place(instance: ModelInstance, x: Float, z: Float, facing: Direction, extraYaw: Float = 0f) {
+        instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, yawOf(facing) + extraYaw)
     }
 
     private fun renderMachine(machine: MachineEntity, delta: Float) {
@@ -163,19 +178,23 @@ class FactoryWorldRenderer(private val cameraController: IsometricCameraControll
     }
 
     private fun renderNode(node: LogisticsNode, x: Float, z: Float) {
-        val instance = if (node.type == MachineType.UNDERGROUND_BELT && isTunnelExit(node)) {
+        val tunnelExit = node.type == MachineType.UNDERGROUND_BELT && isTunnelExit(node)
+        val instance = if (tunnelExit) {
             tunnelExitInstance
                 ?: ModelInstance(modelFactory.getUndergroundExitModel()).also { tunnelExitInstance = it }
         } else {
             instanceOf(node.type)
         }
         modelFactory.animate(instance, time)
-        place(instance, x, z, node.facing)
+        place(instance, x, z, node.facing, if (tunnelExit) TUNNEL_EXIT_YAW else 0f)
         modelBatch.render(instance, environment)
     }
 
-    /** An underground belt with no partner ahead but one behind is drawn as the exit. */
     private fun isTunnelExit(node: LogisticsNode): Boolean =
+        logisticsManager?.isTunnelExit(node) ?: isTunnelExitByScan(node)
+
+    /** An underground belt with no partner ahead but one behind is drawn as the exit. */
+    private fun isTunnelExitByScan(node: LogisticsNode): Boolean =
         !hasTunnelPartner(node, node.facing) && hasTunnelPartner(node, node.facing.opposite())
 
     private fun hasTunnelPartner(node: LogisticsNode, search: Direction): Boolean {
@@ -194,18 +213,55 @@ class FactoryWorldRenderer(private val cameraController: IsometricCameraControll
     private fun renderItems(node: LogisticsNode, x: Float, z: Float) {
         for (item in node.itemsOnBelt) {
             var progress = item.progress.coerceIn(0f, 1f)
+            val entry = item.entryDirection
+            var exit = node.facing
             // A splitter only picks the branch on release, so its items wait at the hub.
-            if (node.type == MachineType.SPLITTER) progress = min(progress, 0.5f)
-            val travel = if (progress < 0.5f) item.entryDirection else node.facing
-            val offset = progress - 0.5f
+            if (node.type == MachineType.SPLITTER) {
+                progress = min(progress, 0.5f)
+                exit = entry
+            }
             val instance = itemInstances.getOrPut(item.material) {
                 ModelInstance(modelFactory.getItemModel(item.material))
             }
-            instance.transform.idt()
-                .translate(x + travel.dx * offset, ITEM_Y, z + travel.dz * offset)
-                .rotate(Vector3.Y, yawOf(travel))
+            placeItem(instance, x, z, entry, exit, progress)
             modelBatch.render(instance, environment)
         }
+    }
+
+    /**
+     * Belokan 90 derajat mengikuti kurva Bezier kuadratik pada progress
+     * TURN_START..TURN_END; yaw mengikuti garis singgung kurva.
+     */
+    private fun placeItem(
+        instance: ModelInstance,
+        x: Float,
+        z: Float,
+        entry: Direction,
+        exit: Direction,
+        progress: Float
+    ) {
+        val turning = entry != exit && entry != exit.opposite()
+        val px: Float
+        val pz: Float
+        val yaw: Float
+        if (turning && progress > TURN_START && progress < TURN_END) {
+            val t = (progress - TURN_START) / (TURN_END - TURN_START)
+            val arm = 0.5f - TURN_START
+            val fromEntry = arm * (1f - t) * (1f - t)
+            val toExit = arm * t * t
+            px = x - entry.dx * fromEntry + exit.dx * toExit
+            pz = z - entry.dz * fromEntry + exit.dz * toExit
+            val tangentX = entry.dx * (1f - t) + exit.dx * t
+            val tangentZ = entry.dz * (1f - t) + exit.dz * t
+            yaw = atan2(-tangentZ, tangentX) * MathUtils.radiansToDegrees
+        } else {
+            val travel = if (progress < 0.5f) entry else exit
+            val offset = progress - 0.5f
+            px = x + travel.dx * offset
+            pz = z + travel.dz * offset
+            yaw = yawOf(travel)
+        }
+        instance.transform.idt().translate(px, ITEM_Y, pz).rotate(Vector3.Y, yaw)
     }
 
     private fun ghostInstance(type: MachineType, valid: Boolean): ModelInstance =

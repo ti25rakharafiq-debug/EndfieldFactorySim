@@ -7,6 +7,9 @@ import com.badlogic.gdx.assets.loaders.TextureLoader
 import com.badlogic.gdx.audio.Music
 import com.badlogic.gdx.audio.Sound
 import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.graphics.g3d.Model
+import com.badlogic.gdx.graphics.g3d.model.Node
+import com.badlogic.gdx.math.collision.BoundingBox
 import com.badlogic.gdx.utils.Disposable
 import net.mgsx.gltf.loaders.glb.GLBAssetLoader
 import net.mgsx.gltf.loaders.gltf.GLTFAssetLoader
@@ -15,6 +18,7 @@ import net.mgsx.gltf.scene3d.scene.SceneAsset
 private const val TAG = "V4Assets"
 private const val FRAME_BUDGET_MS = 8
 private const val MAX_ERROR_STREAK = 20
+private const val PIVOT_NODE_ID = "v4_pivot"
 
 private const val DIR_MACHINES = "models/machines"
 private const val DIR_PROPS = "models/props"
@@ -107,12 +111,57 @@ class V4AssetManager : Disposable {
         }
 
         if (done) {
+            normalizeMachineModels()
             isLoaded = true
             progress = 1f
         } else {
             progress = maxOf(progress, manager.progress.coerceIn(0f, 0.999f))
         }
         return isLoaded
+    }
+
+    /**
+     * Koreksi yaw (derajat) agar model GLB menghadap +X saat yaw dunia = 0.
+     * Tambahkan ke yaw arah saat menggambar model GLB (bukan model prosedural).
+     * +90 mengasumsikan bagian depan model berada di +Z (konvensi glTF);
+     * ganti menjadi -90 jika model tampak terbalik.
+     */
+    fun getYawOffsetDeg(type: MachineType): Float = when (type) {
+        MachineType.CONVEYOR,
+        MachineType.FAST_CONVEYOR,
+        MachineType.SPLITTER,
+        MachineType.MERGER,
+        MachineType.UNDERGROUND_BELT,
+        MachineType.MOLDING_MACHINE,
+        MachineType.QC_STATION -> 90f
+        else -> 0f
+    }
+
+    /**
+     * Memusatkan bounds X/Z ke 0 dan menapakkan dasar model di Y = 0.
+     * Aman dipanggil berulang. Panggil sebelum membuat ModelInstance.
+     * Offset disimpan di node induk agar tidak tertimpa animasi node asli.
+     */
+    fun normalizeLoadedModel(type: MachineType, model: Model) {
+        try {
+            var pivot: Node? = model.nodes.firstOrNull { it.id == PIVOT_NODE_ID }
+            if (pivot == null) {
+                val wrapper = Node()
+                wrapper.id = PIVOT_NODE_ID
+                val roots = model.nodes.toList()
+                model.nodes.clear()
+                for (root in roots) wrapper.addChild(root)
+                model.nodes.add(wrapper)
+                pivot = wrapper
+            }
+            model.calculateTransforms()
+            val bounds = model.calculateBoundingBox(BoundingBox())
+            if (!bounds.isValid) return
+            pivot.translation.add(-bounds.centerX, -bounds.min.y, -bounds.centerZ)
+            model.calculateTransforms()
+        } catch (t: Throwable) {
+            Gdx.app?.error(TAG, "Gagal menormalkan model ${type.name}: ${t.message}")
+        }
     }
 
     fun getMachineScene(type: MachineType): SceneAsset? =
@@ -129,6 +178,13 @@ class V4AssetManager : Disposable {
 
     fun getMusic(path: String): Music? =
         fetch(resolve(DIR_AUDIO, path, ".wav"), Music::class.java)
+
+    private fun normalizeMachineModels() {
+        for (type in MachineType.values()) {
+            val model = getMachineScene(type)?.scene?.model ?: continue
+            normalizeLoadedModel(type, model)
+        }
+    }
 
     private fun machinePath(type: MachineType): String {
         val fileName = if (type == MachineType.PACKAGING_MACHINE) "packager" else type.name.lowercase()

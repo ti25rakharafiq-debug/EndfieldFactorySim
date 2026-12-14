@@ -33,6 +33,29 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
     private val samples = ArrayDeque<Sample>()
     private var producedInWindow: Int = 0
 
+    // ---- state animasi (presentasi saja, tidak memengaruhi simulasi), independen per mesin
+
+    /** Waktu gerak mekanis, mengikuti craftProgressSec selama mesin aktif. */
+    var animClockSec: Float = 0f
+        private set
+
+    /** 0 = diam, 1 = gerak penuh. */
+    var animBlend: Float = 0f
+        private set
+
+    val isAnimating: Boolean
+        get() = isCrafting && isPowered
+
+    fun updateAnimation(delta: Float) {
+        if (isAnimating) {
+            animClockSec = craftProgressSec
+            animBlend = (animBlend + delta * BLEND_RATE).coerceAtMost(1f)
+        } else {
+            // mesin mati daya langsung berhenti; mesin idle melambat halus
+            animBlend = if (!isPowered) 0f else (animBlend - delta * BLEND_RATE).coerceAtLeast(0f)
+        }
+    }
+
     fun inputTotal(): Int = inputBuffer.values.sum()
 
     fun outputTotal(): Int = outputBuffer.values.sum()
@@ -106,6 +129,7 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
     companion object {
         const val BUFFER_CAPACITY = 10
         const val WINDOW_SEC = 15f
+        private const val BLEND_RATE = 6f
     }
 }
 

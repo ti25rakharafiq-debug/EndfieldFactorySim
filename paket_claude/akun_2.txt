@@ -1,0 +1,675 @@
+ROLE: Senior Kotlin Logistics & Grid Physics Engineer.
+TUGAS EKSKLUSIF AKUN 2 (JANGAN UBAH FILE DI LUAR DAFTAR FILE DI BAWAH):
+1. Pada LogisticsManager.kt:
+   - Ubah konstanta BELT_SPEED = 0.68f dan FAST_SPEED = 1.45f (TUNNEL_RANGE = 4 tetap).
+   - Perbaiki bug pairing UNDERGROUND_BELT pada findTunnelExit(): pastikan kandidat exit bukan merupakan pintu keluar milik tunnel lain dan tidak menangkap entrance berikutnya jika ada dua pasangan tunnel berurutan dalam jarak <= 4 petak. Tambahkan fungsi publik isTunnelExit(node: LogisticsNode): Boolean dan resolveIncomingDirection(node: LogisticsNode): Direction? untuk dipakai renderer.
+   - Hapus teleportasi instan 0.0 detik pada UNDERGROUND_BELT: saat item masuk ke entrance (progress >= 1f), tahan item di buffer transit internal selama waktu tempuh (distance / speedOf(node.type)) sebelum memunculkannya di pintu keluar dengan progress = 0f.
+2. Pada LogisticsNode.kt & FactoryGrid.kt:
+   - Tambahkan field/struktur buffer transit bawah tanah jika diperlukan pada LogisticsNode tanpa merusak kompatibilitas save/load yang ada.
+
+ATURAN OUTPUT & GIT (WAJIB DIPATUHI):
+- Output HANYA satu blok kode bash siap-paste di Termux, tanpa teks penjelasan apa pun.
+- Setiap file yang diubah WAJIB ditulis ulang utuh menggunakan heredoc single-quoted: cat << 'EOF' > <FILE_PATH_ASLI> ... EOF.
+- DILARANG menjalankan git add, git commit, atau git push. Biarkan perubahan di working tree.
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/logistics/LogisticsNode.kt
+================================================================================
+package com.factorysim.endfield.logistics
+
+import com.factorysim.endfield.core.CheatFlags
+import com.factorysim.endfield.core.Direction
+import com.factorysim.endfield.core.MachineMetrics
+import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.core.MaterialId
+import com.factorysim.endfield.machines.MachineEntity
+import com.factorysim.endfield.world.GridCoord
+import java.util.concurrent.atomic.AtomicLong
+
+class LogisticsNode(val coord: GridCoord, val type: MachineType, var facing: Direction) {
+
+    val itemsOnBelt: MutableList<ConveyorItem> = mutableListOf()
+    val storageInventory: MutableMap<MaterialId, Int> = mutableMapOf()
+    var selectedSourceMaterial: MaterialId = MaterialId.RAW_ORE
+    var multiOutputMode: Boolean = false
+    var isJammed: Boolean = false
+    var itemsTransferredCount: Int = 0
+    var nextNode: LogisticsNode? = null
+    var targetMachine: MachineEntity? = null
+    var metrics: MachineMetrics = MachineMetrics()
+
+    internal var blockedSec = 0f
+    internal var outputCursor = 0
+    internal var sourceCursor = 0
+    internal var sourceTimerSec = 0f
+    internal var lastMergeInput: Direction? = null
+    internal var countedForRate = 0
+    internal var windowSec = 0f
+    internal var windowStartCount = 0
+
+    internal val isBeltLike: Boolean
+        get() = type == MachineType.CONVEYOR || type == MachineType.FAST_CONVEYOR ||
+            type == MachineType.SPLITTER || type == MachineType.MERGER ||
+            type == MachineType.UNDERGROUND_BELT
+
+    fun canAcceptItem(): Boolean = when {
+        type == MachineType.STORAGE_OUT ->
+            CheatFlags.unlimitedStorage || storageInventory.values.sum() < STORAGE_CAPACITY
+        isBeltLike -> {
+            val tail = itemsOnBelt.lastOrNull()
+            itemsOnBelt.size < BELT_CAPACITY && (tail == null || tail.progress >= ITEM_SPACING)
+        }
+        else -> false
+    }
+
+    fun tryReceiveItem(material: MaterialId): Boolean {
+        if (!canAcceptItem()) return false
+        accept(ConveyorItem(nextItemId(), material, 0f, facing, facing), facing)
+        return true
+    }
+
+    /** Takes over an item travelling in [travel]. Caller must have checked canAcceptItem(). */
+    internal fun accept(item: ConveyorItem, travel: Direction) {
+        if (type == MachineType.STORAGE_OUT) {
+            addStock(item.material, 1)
+            itemsTransferredCount++
+            return
+        }
+        item.progress = 0f
+        item.entryDirection = travel
+        item.exitDirection = facing
+        itemsOnBelt.add(item)
+    }
+
+    fun addStock(material: MaterialId, amount: Int) {
+        val updated = (storageInventory[material] ?: 0).toLong() + amount
+        if (updated <= 0L) {
+            storageInventory.remove(material)
+        } else {
+            val limit = if (CheatFlags.unlimitedStorage) Int.MAX_VALUE else STORAGE_CAPACITY
+            storageInventory[material] = updated.coerceAtMost(limit.toLong()).toInt()
+        }
+    }
+
+    fun getOutputDirections(): List<Direction> = when {
+        type == MachineType.STORAGE_OUT -> emptyList()
+        type == MachineType.SPLITTER ->
+            listOf(facing, facing.nextClockwise(), facing.nextClockwise().opposite())
+        type == MachineType.STORAGE_IN && multiOutputMode ->
+            listOf(facing, facing.nextClockwise(), facing.opposite(), facing.nextClockwise().opposite())
+        else -> listOf(facing)
+    }
+
+    companion object {
+        const val BELT_CAPACITY = 3
+        const val ITEM_SPACING = 0.33f
+        const val STORAGE_CAPACITY = 500
+        private val idSequence = AtomicLong(1L)
+
+        internal fun nextItemId(): Long = idSequence.getAndIncrement()
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/logistics/LogisticsManager.kt
+================================================================================
+package com.factorysim.endfield.logistics
+
+import com.factorysim.endfield.core.BottleneckStatus
+import com.factorysim.endfield.core.CheatFlags
+import com.factorysim.endfield.core.Direction
+import com.factorysim.endfield.core.IndustrialMath
+import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.core.MaterialId
+import com.factorysim.endfield.machines.MachineEntity
+import com.factorysim.endfield.world.FactoryGrid
+import com.factorysim.endfield.world.GridCoord
+import kotlin.math.ceil
+import kotlin.math.min
+
+class LogisticsManager(private val grid: FactoryGrid) {
+
+    /**
+     * Hand-off into a production machine. Return true when the machine consumed the item.
+     * The machine layer must assign this; until then items wait in front of the machine.
+     */
+    var machineInput: (MachineEntity, MaterialId) -> Boolean = { _, _ -> false }
+
+    private val nodes = ArrayList<LogisticsNode>()
+    private val index = HashMap<Long, LogisticsNode>()
+    private val deliveryTimes = ArrayDeque<Float>()
+    private var clockSec = 0f
+
+    private val rawMaterials = MaterialId.values().filter { it.tier == 1 }
+
+    fun update(nodeList: List<LogisticsNode>, dt: Float) {
+        if (nodeList !== nodes) {
+            nodes.clear()
+            nodes.addAll(nodeList)
+        }
+        tick(dt)
+    }
+
+    /** Advances the nodes last passed to update(). CheatFlags.simSpeedMultiplier is applied here. */
+    fun tick(dt: Float) {
+        rebuildIndex()
+        val scaled = (dt * CheatFlags.simSpeedMultiplier).coerceIn(0f, MAX_FRAME_SEC)
+        if (scaled <= 0f) return
+        val steps = ceil(scaled / MAX_STEP_SEC).toInt().coerceAtLeast(1)
+        val step = scaled / steps
+        repeat(steps) { simulate(step) }
+    }
+
+    fun clearJammedBelts() {
+        nodes.forEach { node ->
+            if (node.isJammed) {
+                node.itemsOnBelt.clear()
+                node.isJammed = false
+                node.blockedSec = 0f
+            }
+        }
+    }
+
+    fun getOutputRatePerMinute(): Float {
+        val span = min(clockSec, RATE_WINDOW_SEC).coerceAtLeast(MIN_RATE_SPAN_SEC)
+        return deliveryTimes.size * 60f / span
+    }
+
+    private fun key(x: Int, z: Int): Long = (x.toLong() shl 32) or (z.toLong() and 0xffffffffL)
+
+    private fun key(coord: GridCoord): Long = key(coord.x, coord.z)
+
+    private fun nodeAt(from: LogisticsNode, direction: Direction, distance: Int = 1): LogisticsNode? =
+        index[key(from.coord.x + direction.dx * distance, from.coord.z + direction.dz * distance)]
+
+    private fun rebuildIndex() {
+        index.clear()
+        nodes.forEach { index[key(it.coord)] = it }
+        nodes.forEach { it.nextNode = nodeAt(it, it.facing) }
+    }
+
+    private fun speedOf(type: MachineType): Float =
+        if (type == MachineType.FAST_CONVEYOR) FAST_SPEED else BELT_SPEED
+
+    private fun simulate(dt: Float) {
+        clockSec += dt
+        nodes.forEach { advance(it, dt) }
+        nodes.forEach { node ->
+            if (node.type == MachineType.STORAGE_IN) emit(node, dt)
+            else if (node.isBeltLike) discharge(node, dt)
+        }
+        recordDeliveries()
+        nodes.forEach { refreshMetrics(it, dt) }
+    }
+
+    private fun advance(node: LogisticsNode, dt: Float) {
+        val speed = speedOf(node.type)
+        var limit = 1f
+        node.itemsOnBelt.forEach { item ->
+            val target = min(item.progress + speed * dt, limit)
+            if (target > item.progress) item.progress = target
+            item.elapsedTransferSec += dt
+            limit = (item.progress - LogisticsNode.ITEM_SPACING).coerceAtLeast(0f)
+        }
+    }
+
+    private fun discharge(node: LogisticsNode, dt: Float) {
+        val head = node.itemsOnBelt.firstOrNull()
+        if (head == null || head.progress < 1f) {
+            node.blockedSec = 0f
+            node.isJammed = false
+            return
+        }
+        if (moveHead(node, head)) {
+            node.itemsOnBelt.removeAt(0)
+            node.itemsTransferredCount++
+            node.metrics.transferTimeSec = head.elapsedTransferSec
+            node.blockedSec = 0f
+            node.isJammed = false
+        } else {
+            node.blockedSec += dt
+            node.isJammed = node.blockedSec >= JAM_THRESHOLD_SEC
+        }
+    }
+
+    private fun moveHead(node: LogisticsNode, head: ConveyorItem): Boolean {
+        if (node.type == MachineType.UNDERGROUND_BELT) {
+            val exit = findTunnelExit(node)
+            if (exit != null) return handOver(head, exit, node.facing)
+        }
+        val machine = node.targetMachine
+        if (machine != null && machineInput(machine, head.material)) return true
+        val outputs = node.getOutputDirections()
+        for (offset in outputs.indices) {
+            val slot = (node.outputCursor + offset) % outputs.size
+            val direction = outputs[slot]
+            val target = nodeAt(node, direction) ?: continue
+            head.exitDirection = direction
+            if (handOver(head, target, direction)) {
+                node.outputCursor = (slot + 1) % outputs.size
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findTunnelExit(entrance: LogisticsNode): LogisticsNode? {
+        for (distance in 1..TUNNEL_RANGE) {
+            val candidate = nodeAt(entrance, entrance.facing, distance) ?: continue
+            if (candidate.type == MachineType.UNDERGROUND_BELT && candidate.facing == entrance.facing) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun handOver(item: ConveyorItem, target: LogisticsNode, travel: Direction): Boolean {
+        if (target.isBeltLike && target.facing == travel.opposite()) return false
+        if (!target.canAcceptItem()) return false
+        if (target.type == MachineType.MERGER) {
+            if (target.lastMergeInput == travel && hasOtherWaitingInput(target, travel)) return false
+            target.lastMergeInput = travel
+        }
+        target.accept(item, travel)
+        return true
+    }
+
+    private fun hasOtherWaitingInput(merger: LogisticsNode, current: Direction): Boolean =
+        Direction.values().any { travel ->
+            if (travel == current || travel == merger.facing.opposite()) {
+                false
+            } else {
+                val feeder = nodeAt(merger, travel.opposite())
+                val head = feeder?.itemsOnBelt?.firstOrNull()
+                feeder != null && head != null && head.progress >= 1f &&
+                    travel in feeder.getOutputDirections()
+            }
+        }
+
+    private fun emit(source: LogisticsNode, dt: Float) {
+        val interval = IndustrialMath.effectiveCycleTime(source.type.baseCycleSec)
+        source.sourceTimerSec = min(source.sourceTimerSec + dt, interval)
+        if (source.sourceTimerSec < interval) return
+
+        val material =
+            if (source.multiOutputMode) rawMaterials[source.sourceCursor % rawMaterials.size]
+            else source.selectedSourceMaterial
+        val item = ConveyorItem(LogisticsNode.nextItemId(), material, 0f, source.facing, source.facing)
+
+        if (moveFromSource(source, item)) {
+            source.sourceTimerSec = 0f
+            source.sourceCursor = (source.sourceCursor + 1) % rawMaterials.size
+            source.itemsTransferredCount++
+            source.blockedSec = 0f
+        } else {
+            source.blockedSec += dt
+        }
+    }
+
+    private fun moveFromSource(source: LogisticsNode, item: ConveyorItem): Boolean {
+        val machine = source.targetMachine
+        if (machine != null && machineInput(machine, item.material)) return true
+        val outputs = source.getOutputDirections()
+        for (offset in outputs.indices) {
+            val slot = (source.outputCursor + offset) % outputs.size
+            val direction = outputs[slot]
+            val target = nodeAt(source, direction) ?: continue
+            item.exitDirection = direction
+            if (handOver(item, target, direction)) {
+                source.outputCursor = (slot + 1) % outputs.size
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun recordDeliveries() {
+        nodes.forEach { node ->
+            if (node.type == MachineType.STORAGE_OUT) {
+                repeat(node.itemsTransferredCount - node.countedForRate) { deliveryTimes.addLast(clockSec) }
+                node.countedForRate = node.itemsTransferredCount
+            }
+        }
+        while (deliveryTimes.isNotEmpty() && clockSec - deliveryTimes.first() > RATE_WINDOW_SEC) {
+            deliveryTimes.removeFirst()
+        }
+    }
+
+    private fun refreshMetrics(node: LogisticsNode, dt: Float) {
+        if (!node.type.isLogistics) return
+        val metrics = node.metrics
+        metrics.standardCycleTime =
+            if (node.isBeltLike) 1f / speedOf(node.type) else node.type.baseCycleSec
+
+        node.windowSec += dt
+        if (node.windowSec >= NODE_WINDOW_SEC) {
+            val moved = node.itemsTransferredCount - node.windowStartCount
+            metrics.throughputPerMin = moved * 60f / node.windowSec
+            metrics.actualCycleTime = if (moved > 0) node.windowSec / moved else 0f
+            node.windowSec = 0f
+            node.windowStartCount = node.itemsTransferredCount
+        }
+
+        val blocked = node.blockedSec >= JAM_THRESHOLD_SEC ||
+            (node.type == MachineType.STORAGE_OUT && !node.canAcceptItem())
+        val idle = when {
+            node.isBeltLike -> node.itemsOnBelt.isEmpty()
+            node.type == MachineType.STORAGE_OUT -> node.itemsTransferredCount == 0
+            else -> false
+        }
+        metrics.status = when {
+            blocked -> BottleneckStatus.BOTTLENECK_RED
+            idle -> BottleneckStatus.STARVED_YELLOW
+            else -> BottleneckStatus.BALANCED_GREEN
+        }
+        metrics.utilizationRate =
+            if (node.isBeltLike) node.itemsOnBelt.size.toFloat() / LogisticsNode.BELT_CAPACITY
+            else if (idle || blocked) 0f else 1f
+        metrics.oeeScore = IndustrialMath.oee(
+            if (blocked) 0f else 1f,
+            if (metrics.actualCycleTime > 0f) {
+                IndustrialMath.performance(metrics.standardCycleTime, metrics.actualCycleTime)
+            } else 0f,
+            1f
+        )
+        metrics.diagnosis = IndustrialMath.diagnosisFor(metrics.status)
+    }
+
+    private companion object {
+        const val BELT_SPEED = 1.5f
+        const val FAST_SPEED = 3.2f
+        const val TUNNEL_RANGE = 4
+        const val MAX_STEP_SEC = 0.05f
+        const val MAX_FRAME_SEC = 2.0f
+        const val JAM_THRESHOLD_SEC = 3.0f
+        const val RATE_WINDOW_SEC = 60f
+        const val MIN_RATE_SPAN_SEC = 10f
+        const val NODE_WINDOW_SEC = 5f
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/world/FactoryGrid.kt
+================================================================================
+package com.factorysim.endfield.world
+
+import com.factorysim.endfield.core.Direction
+import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.core.MaterialId
+import com.factorysim.endfield.core.RecipeRegistry
+import com.factorysim.endfield.logistics.LogisticsNode
+import com.factorysim.endfield.machines.MachineEntity
+import kotlin.math.abs
+import kotlin.math.floor
+
+data class TileCell(
+    val coord: GridCoord,
+    var machine: MachineEntity? = null,
+    var logistics: LogisticsNode? = null,
+    var isPowered: Boolean = false
+)
+
+class FactoryGrid(
+    val width: Int = 32,
+    val height: Int = 32,
+    val tileSize: Float = 1.0f
+) {
+    private val cells: Array<TileCell> = Array(width * height) { index ->
+        TileCell(GridCoord(index % width, index / width))
+    }
+
+    private var machineCache: List<MachineEntity> = emptyList()
+    private var logisticsCache: List<LogisticsNode> = emptyList()
+    private var cacheDirty: Boolean = true
+
+    fun isValid(coord: GridCoord): Boolean =
+        coord.x >= 0 && coord.x < width && coord.z >= 0 && coord.z < height
+
+    fun getCell(coord: GridCoord): TileCell? =
+        if (isValid(coord)) cells[coord.z * width + coord.x] else null
+
+    fun getCellXZ(x: Int, z: Int): TileCell? =
+        if (x >= 0 && x < width && z >= 0 && z < height) cells[z * width + x] else null
+
+    fun canPlace(coord: GridCoord): Boolean {
+        val cell = getCell(coord) ?: return false
+        return cell.machine == null && cell.logistics == null
+    }
+
+    fun placeBuilding(coord: GridCoord, type: MachineType, facing: Direction): Boolean {
+        if (!placeInternal(coord, type, facing)) return false
+        cacheDirty = true
+        refreshConnectionsAround(coord)
+        return true
+    }
+
+    /**
+     * Finger drag-path builder. Exclusively accepts CONVEYOR and FAST_CONVEYOR.
+     * Each tile faces the next coordinate in the path; the last tile keeps the previous segment direction.
+     * Returns the number of belts actually placed on valid empty tiles.
+     */
+    fun placeConveyorPath(path: List<GridCoord>, beltType: MachineType): Int {
+        if (beltType != MachineType.CONVEYOR && beltType != MachineType.FAST_CONVEYOR) return 0
+        val route = dedupeConsecutive(path)
+        if (route.isEmpty()) return 0
+
+        var placed = 0
+        var travel = Direction.EAST
+        val placedCoords = ArrayList<GridCoord>()
+        for (i in route.indices) {
+            val current = route[i]
+            if (i + 1 < route.size) {
+                travel = directionToward(current, route[i + 1], travel)
+            }
+            if (placeInternal(current, beltType, travel)) {
+                placed++
+                placedCoords.add(current)
+            }
+        }
+        if (placed > 0) {
+            cacheDirty = true
+            for (coord in placedCoords) refreshConnectionsAround(coord)
+        }
+        return placed
+    }
+
+    /** Fills gaps between sampled finger points so the result is a contiguous 4-connected path. */
+    fun connectDragPoints(points: List<GridCoord>): List<GridCoord> {
+        val result = ArrayList<GridCoord>()
+        for (point in points) {
+            if (!isValid(point)) continue
+            if (result.isEmpty()) {
+                result.add(point)
+                continue
+            }
+            var current = result[result.size - 1]
+            while (current != point) {
+                current = if (current.x != point.x) {
+                    GridCoord(if (point.x > current.x) current.x + 1 else current.x - 1, current.z)
+                } else {
+                    GridCoord(current.x, if (point.z > current.z) current.z + 1 else current.z - 1)
+                }
+                result.add(current)
+            }
+        }
+        return result
+    }
+
+    /** L-shaped drag preview between two tiles. */
+    fun buildDragPath(start: GridCoord, end: GridCoord, horizontalFirst: Boolean = true): List<GridCoord> {
+        val corner = if (horizontalFirst) GridCoord(end.x, start.z) else GridCoord(start.x, end.z)
+        return connectDragPoints(listOf(start, corner, end))
+    }
+
+    fun removeBuilding(coord: GridCoord): Boolean {
+        val cell = getCell(coord) ?: return false
+        if (cell.machine == null && cell.logistics == null) return false
+        cell.machine = null
+        cell.logistics = null
+        cell.isPowered = false
+        cacheDirty = true
+        refreshConnectionsAround(coord)
+        return true
+    }
+
+    fun rotateBuilding(coord: GridCoord): Boolean {
+        val cell = getCell(coord) ?: return false
+        val node = cell.logistics
+        val machine = cell.machine
+        when {
+            node != null -> node.facing = node.facing.nextClockwise()
+            machine != null -> machine.facing = machine.facing.nextClockwise()
+            else -> return false
+        }
+        refreshConnectionsAround(coord)
+        return true
+    }
+
+    fun getAllMachines(): List<MachineEntity> {
+        rebuildCacheIfDirty()
+        return machineCache
+    }
+
+    fun getAllLogistics(): List<LogisticsNode> {
+        rebuildCacheIfDirty()
+        return logisticsCache
+    }
+
+    fun worldToGrid(worldX: Float, worldZ: Float): GridCoord? {
+        val gx = floor(worldX / tileSize).toInt()
+        val gz = floor(worldZ / tileSize).toInt()
+        val coord = GridCoord(gx, gz)
+        return if (isValid(coord)) coord else null
+    }
+
+    fun setAllPowered(value: Boolean) {
+        for (cell in cells) cell.isPowered = value
+    }
+
+    fun syncPowerFlags() {
+        for (cell in cells) {
+            val machine = cell.machine
+            if (machine != null) cell.isPowered = machine.isPowered
+        }
+    }
+
+    fun clearAll() {
+        for (cell in cells) {
+            cell.machine = null
+            cell.logistics = null
+            cell.isPowered = false
+        }
+        cacheDirty = true
+    }
+
+    fun seedStarterFactory() {
+        clearAll()
+
+        // Power block: generator + solar + buffer battery, chained through poles.
+        placeBuilding(GridCoord(7, 11), MachineType.POWER_GENERATOR, Direction.NORTH)
+        placeBuilding(GridCoord(9, 11), MachineType.SOLAR_ARRAY, Direction.NORTH)
+        placeBuilding(GridCoord(5, 11), MachineType.BUFFER_BATTERY, Direction.NORTH)
+        placeBuilding(GridCoord(7, 12), MachineType.POWER_POLE, Direction.NORTH)
+        placeBuilding(GridCoord(7, 13), MachineType.POWER_POLE, Direction.NORTH)
+
+        // Line A: silicon -> smelter (wafer) -> quality control -> storage out.
+        val lineA = 15
+        placeBuilding(GridCoord(4, lineA), MachineType.STORAGE_IN, Direction.EAST)
+        placeConveyorPath(listOf(GridCoord(5, lineA)), MachineType.CONVEYOR)
+        placeBuilding(GridCoord(6, lineA), MachineType.SMELTER, Direction.EAST)
+        placeConveyorPath(listOf(GridCoord(7, lineA)), MachineType.CONVEYOR)
+        placeBuilding(GridCoord(8, lineA), MachineType.QC_STATION, Direction.EAST)
+        placeConveyorPath(listOf(GridCoord(9, lineA)), MachineType.CONVEYOR)
+        placeBuilding(GridCoord(10, lineA), MachineType.STORAGE_OUT, Direction.EAST)
+
+        getCell(GridCoord(4, lineA))?.logistics?.selectedSourceMaterial = MaterialId.RAW_SILICON
+        val waferRecipe = RecipeRegistry.getById("smelt_wafer")
+        if (waferRecipe != null) {
+            getCell(GridCoord(6, lineA))?.machine?.activeRecipe = waferRecipe
+        }
+
+        // Line B: polymer -> molding machine (resin) -> storage out.
+        val lineB = 18
+        placeBuilding(GridCoord(4, lineB), MachineType.STORAGE_IN, Direction.EAST)
+        placeConveyorPath(listOf(GridCoord(5, lineB)), MachineType.CONVEYOR)
+        placeBuilding(GridCoord(6, lineB), MachineType.MOLDING_MACHINE, Direction.EAST)
+        placeConveyorPath(listOf(GridCoord(7, lineB)), MachineType.CONVEYOR)
+        placeBuilding(GridCoord(8, lineB), MachineType.STORAGE_OUT, Direction.EAST)
+
+        getCell(GridCoord(4, lineB))?.logistics?.selectedSourceMaterial = MaterialId.RAW_POLYMER
+    }
+
+    private fun placeInternal(coord: GridCoord, type: MachineType, facing: Direction): Boolean {
+        if (!canPlace(coord)) return false
+        val cell = getCell(coord) ?: return false
+        if (type.isLogistics) {
+            val node = LogisticsNode(coord, type, facing)
+            if (type == MachineType.STORAGE_IN) seedRawStock(node)
+            cell.logistics = node
+        } else {
+            cell.machine = MachineEntity(coord, type, facing)
+        }
+        return true
+    }
+
+    private fun seedRawStock(node: LogisticsNode) {
+        for (material in MaterialId.values()) {
+            if (material.tier == 1) node.addStock(material, 500)
+        }
+    }
+
+    private fun dedupeConsecutive(path: List<GridCoord>): List<GridCoord> {
+        val route = ArrayList<GridCoord>(path.size)
+        for (coord in path) {
+            if (route.isEmpty() || route[route.size - 1] != coord) route.add(coord)
+        }
+        return route
+    }
+
+    private fun directionToward(from: GridCoord, to: GridCoord, fallback: Direction): Direction {
+        val dx = to.x - from.x
+        val dz = to.z - from.z
+        if (dx == 0 && dz == 0) return fallback
+        return if (abs(dx) >= abs(dz)) {
+            if (dx > 0) Direction.EAST else Direction.WEST
+        } else {
+            if (dz > 0) Direction.SOUTH else Direction.NORTH
+        }
+    }
+
+    private fun rebuildCacheIfDirty() {
+        if (!cacheDirty) return
+        val machines = ArrayList<MachineEntity>()
+        val logistics = ArrayList<LogisticsNode>()
+        for (cell in cells) {
+            cell.machine?.let { machines.add(it) }
+            cell.logistics?.let { logistics.add(it) }
+        }
+        machineCache = machines
+        logisticsCache = logistics
+        cacheDirty = false
+    }
+
+    private fun refreshConnectionsAround(center: GridCoord) {
+        refreshConnection(center)
+        for (d in Direction.values()) {
+            refreshConnection(center.step(d))
+        }
+    }
+
+    private fun refreshConnection(coord: GridCoord) {
+        val cell = getCell(coord) ?: return
+        val node = cell.logistics
+        if (node != null) {
+            val frontCell = getCell(coord.step(node.facing))
+            val nextNode = frontCell?.logistics
+            node.nextNode = nextNode
+            node.targetMachine = if (nextNode == null) frontCell?.machine else null
+        }
+        val machine = cell.machine
+        if (machine != null) {
+            val frontCell = getCell(coord.step(machine.facing))
+            machine.outputNode = frontCell?.logistics
+        }
+    }
+}

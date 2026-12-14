@@ -1,0 +1,2718 @@
+================================================================================
+PROMPT PERINTAH PENYELESAIAN ERROR & BUG VISUAL
+================================================================================
+Tolong selesaikan error compile GitHub Actions berikut beserta bug visual terkait
+dengan merujuk HANYA pada kode sumber asli, nomor baris, dan metadata aset
+.glb/.png dari repository EndfieldFactorySim yang terlampir di bawah ini
+(dilarang menebak nama variabel, tipe data, atau struktur mesh):
+
+1. Perbaiki error kompilasi Kotlin di android/src/main/kotlin/com/factorysim/endfield/render/V4PbrWorldRenderer.kt
+   pada baris 379 kolom 27 (Type mismatch: inferred type is Int but Double was expected)
+   dan baris 381 kolom 55 (Type mismatch: inferred type is Double but Float was expected).
+2. Perbaiki regresi layar 3D menjadi putih polos (white screen) akibat wrapper
+   FrameBuffer / state OpenGL / pencahayaan PBR yang bocor, dan kembalikan
+   render dunia 3D langsung ke backbuffer dengan langit cerah serta pencahayaan seimbang.
+3. Kalibrasi rotasi model 3D conveyor, fast_conveyor, underground_belt, splitter,
+   dan merger berdasarkan orientasi node mesh asli di metadata .glb di bawah agar
+   100% searah dengan panah preview penempatan dan arah gerak item, serta aktifkan
+   animasi UV scrolling pada sabuk conveyor dan pembeda visual splitter/merger.
+4. Pastikan tombol FloatingModMenu berada di posisi yang tidak menutupi dropdown Menu
+   dan pastikan seluruh kode bebas dari error kompilasi maupun tipe data.
+
+================================================================================
+LOG ERROR GITHUB ACTIONS (:android:compileDebugKotlin)
+================================================================================
+> Task :android:compileDebugKotlin
+e: file:///home/runner/work/EndfieldFactorySim/EndfieldFactorySim/android/src/main/kotlin/com/factorysim/endfield/render/V4PbrWorldRenderer.kt:379:27 Type mismatch: inferred type is Int but Double was expected
+e: file:///home/runner/work/EndfieldFactorySim/EndfieldFactorySim/android/src/main/kotlin/com/factorysim/endfield/render/V4PbrWorldRenderer.kt:381:55 Type mismatch: inferred type is Double but Float was expected
+> Task :android:compileDebugKotlin FAILED
+FAILURE: Build failed with an exception.
+Execution failed for task ':android:compileDebugKotlin'.
+
+================================================================================
+REFERENSI ASET TERMUX (android/assets & METADATA GLB)
+================================================================================
+android/assets/audio/alarm_trip.wav (1764044 bytes)
+android/assets/audio/ambient_factory.wav (15876044 bytes)
+android/assets/audio/machine_heavy.wav (7056044 bytes)
+android/assets/audio/machine_light.wav (7056044 bytes)
+android/assets/audio/ui_build.wav (529244 bytes)
+android/assets/models/machines/assembler.glb (271944 bytes) | nodes=[('b_assembler', None, None)] | materials=['chassis', 'dark', 'glow_blue', 'glow_green', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/buffer_battery.glb (267688 bytes) | nodes=[('b_battery', None, None)] | materials=['chassis', 'copper', 'dark', 'glow_amber', 'glow_green', 'glow_red', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/chemical_mixer.glb (329408 bytes) | nodes=[('b_mixer', None, None)] | materials=['copper', 'dark', 'glass', 'glow_blue', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/conveyor.glb (274928 bytes) | nodes=[('b_conveyor', None, None)] | materials=['chassis', 'dark', 'hazard_y', 'rubber', 'steel']
+android/assets/models/machines/crusher.glb (265468 bytes) | nodes=[('b_crusher', None, None)] | materials=['chassis', 'dark', 'glow_amber', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/fast_conveyor.glb (290688 bytes) | nodes=[('b_fast_conveyor', None, None)] | materials=['chassis', 'dark', 'glow_amber', 'glow_red', 'rubber', 'steel']
+android/assets/models/machines/incinerator.glb (265396 bytes) | nodes=[('b_incinerator', None, None)] | materials=['chassis', 'dark', 'glow_amber', 'glow_red', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/merger.glb (351428 bytes) | nodes=[('b_merger', None, None)] | materials=['chassis', 'dark', 'glow_amber', 'hazard_y', 'rubber', 'steel']
+android/assets/models/machines/molding_machine.glb (282232 bytes) | nodes=[('b_molding', None, None)] | materials=['chassis', 'copper', 'dark', 'glow_blue', 'hazard_k', 'hazard_y', 'screen', 'steel']
+android/assets/models/machines/packager.glb (252112 bytes) | nodes=[('b_packager', None, None)] | materials=['chassis', 'dark', 'film', 'glow_green', 'hazard_k', 'hazard_y', 'rubber', 'steel']
+android/assets/models/machines/power_generator.glb (279876 bytes) | nodes=[('b_generator', None, None)] | materials=['accent', 'chassis', 'dark', 'glow_green', 'hazard_k', 'hazard_y', 'screen', 'steel']
+android/assets/models/machines/power_pole.glb (272272 bytes) | nodes=[('b_pole', None, None)] | materials=['ceramic', 'dark', 'glow_green', 'hazard_k', 'hazard_y', 'steel', 'wood']
+android/assets/models/machines/qc_station.glb (326404 bytes) | nodes=[('b_qc', None, None)] | materials=['chassis', 'dark', 'glow_blue', 'glow_green', 'glow_red', 'hazard_k', 'hazard_y', 'rubber', 'screen', 'steel']
+android/assets/models/machines/smelter.glb (330672 bytes) | nodes=[('b_smelter', None, None)] | materials=['chassis', 'copper', 'dark', 'glow_amber', 'glow_red', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/solar_array.glb (274216 bytes) | nodes=[('b_solar', None, None)] | materials=['dark', 'hazard_k', 'hazard_y', 'solar', 'steel']
+android/assets/models/machines/splitter.glb (351544 bytes) | nodes=[('b_splitter', None, None)] | materials=['chassis', 'dark', 'glow_green', 'hazard_y', 'rubber', 'steel']
+android/assets/models/machines/storage_in.glb (249472 bytes) | nodes=[('b_storage_in', None, None)] | materials=['chassis', 'dark', 'glow_green', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/storage_out.glb (257560 bytes) | nodes=[('b_storage_out', None, None)] | materials=['chassis', 'dark', 'glow_amber', 'glow_green', 'hazard_k', 'hazard_y', 'steel']
+android/assets/models/machines/substation.glb (295304 bytes) | nodes=[('b_substation', None, None)] | materials=['ceramic', 'chassis', 'copper', 'dark', 'glow_green', 'hazard_k', 'hazard_y', 'screen', 'steel']
+android/assets/models/machines/underground_belt.glb (262816 bytes) | nodes=[('b_underground', None, None)] | materials=['chassis', 'dark', 'glow_amber', 'hazard_k', 'hazard_y', 'rubber', 'steel']
+android/assets/models/props/andon_ground.glb (156668 bytes) | nodes=[('scene_root', None, [1.0, 1.0, 1.0]), ('andon_ground', None, None)] | materials=['dark', 'lamp_amber', 'lamp_green', 'lamp_red', 'steel']
+android/assets/models/props/worker_human.glb (142396 bytes) | nodes=[('scene_root', None, [1.0261194029850746, 1.0261194029850746, 1.0261194029850746]), ('worker_human', None, None)] | materials=['dark', 'helmet', 'overall', 'reflect', 'rubber', 'screen', 'skin', 'vest']
+android/assets/models/props/worker_robot.glb (160988 bytes) | nodes=[('scene_root', None, [0.9951345513722992, 0.9951345513722992, 0.9951345513722992]), ('worker_robot', None, None), ('joint_1', [0.0, 0.22310636213174545, 0.0, 0.9747941070689433], None), ('joint_2', [0.1395431146442365, 0.0, 0.0, 0.9902159962126371], None), ('joint_3', [0.41232078174342474, 0.0, 0.0, 0.9110387329540337], None), ('joint_4', [0.0, 0.24740395925452294, 0.0, 0.9689124217106447], None), ('joint_5', [-0.34289780745545134, 0.0, 0.0, 0.9393727128473789], None), ('joint_6', [0.0, 0.5226872289306592, 0.0, 0.8525245220595057], None)] | materials=['dark', 'steel', 'chassis', 'glow_green']
+android/assets/textures/floor_albedo.png (271863 bytes)
+android/assets/textures/floor_normal.png (260236 bytes)
+android/assets/textures/floor_roughness.png (261154 bytes)
+
+================================================================================
+FILE: android/build.gradle.kts
+================================================================================
+   1 | plugins {
+   2 |     id("com.android.application")
+   3 |     id("org.jetbrains.kotlin.android")
+   4 | }
+   5 | 
+   6 | val gdxVersion = "1.12.1"
+   7 | 
+   8 | val natives by configurations.creating
+   9 | 
+  10 | android {
+  11 |     namespace = "com.factorysim.endfield"
+  12 |     compileSdk = 34
+  13 | 
+  14 |     defaultConfig {
+  15 |         applicationId = "com.factorysim.endfield"
+  16 |         minSdk = 24
+  17 |         targetSdk = 34
+  18 |         versionCode = 1
+  19 |         versionName = "1.0"
+  20 | 
+  21 |         ndk {
+  22 |             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+  23 |         }
+  24 |     }
+  25 | 
+  26 |     signingConfigs {
+  27 |         getByName("debug") {
+  28 |         }
+  29 |     }
+  30 | 
+  31 |     buildTypes {
+  32 |         getByName("debug") {
+  33 |             isDebuggable = true
+  34 |             isMinifyEnabled = false
+  35 |             signingConfig = signingConfigs.getByName("debug")
+  36 |         }
+  37 |         getByName("release") {
+  38 |             isMinifyEnabled = false
+  39 |             signingConfig = signingConfigs.getByName("debug")
+  40 |         }
+  41 |     }
+  42 | 
+  43 |     compileOptions {
+  44 |         sourceCompatibility = JavaVersion.VERSION_17
+  45 |         targetCompatibility = JavaVersion.VERSION_17
+  46 |     }
+  47 | 
+  48 |     kotlinOptions {
+  49 |         jvmTarget = "17"
+  50 |     }
+  51 | 
+  52 |     sourceSets {
+  53 |         getByName("main") {
+  54 |             jniLibs.srcDirs("src/main/jniLibs")
+  55 |             assets.srcDirs("assets", "src/main/assets")
+  56 |         }
+  57 |     }
+  58 | 
+  59 |     packaging {
+  60 |         jniLibs {
+  61 |             useLegacyPackaging = true
+  62 |             pickFirsts += listOf("**/libgdx.so")
+  63 |         }
+  64 |         resources {
+  65 |             excludes += listOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES")
+  66 |         }
+  67 |     }
+  68 | 
+  69 |     lint {
+  70 |         abortOnError = false
+  71 |         checkReleaseBuilds = false
+  72 |     }
+  73 | }
+  74 | 
+  75 | dependencies {
+  76 |     implementation("io.github.mgsx-dev.gdx-gltf:core:2.2.1")
+  77 |     implementation("com.badlogicgames.gdx:gdx-freetype:$gdxVersion")
+  78 |     implementation("androidx.core:core-ktx:1.12.0")
+  79 |     implementation("com.badlogicgames.gdx:gdx:$gdxVersion")
+  80 |     implementation("com.badlogicgames.gdx:gdx-backend-android:$gdxVersion")
+  81 | 
+  82 |     natives("com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-arm64-v8a")
+  83 |     natives("com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-arm64-v8a")
+  84 |     natives("com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-armeabi-v7a")
+  85 |     natives("com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-armeabi-v7a")
+  86 | }
+  87 | 
+  88 | val copyAndroidNatives by tasks.registering {
+  89 |     group = "build"
+  90 |     description = "Extracts LibGDX native .so libraries into src/main/jniLibs."
+  91 |     val jniDir = layout.projectDirectory.dir("src/main/jniLibs")
+  92 |     doFirst {
+  93 |         jniDir.asFile.mkdirs()
+  94 |         natives.files.forEach { jar ->
+  95 |             val abi = when {
+  96 |                 jar.name.endsWith("natives-arm64-v8a.jar") -> "arm64-v8a"
+  97 |                 jar.name.endsWith("natives-armeabi-v7a.jar") -> "armeabi-v7a"
+  98 |                 else -> null
+  99 |             }
+ 100 |             if (abi != null) {
+ 101 |                 val outDir = jniDir.dir(abi).asFile
+ 102 |                 outDir.mkdirs()
+ 103 |                 copy {
+ 104 |                     from(zipTree(jar))
+ 105 |                     into(outDir)
+ 106 |                     include("*.so")
+ 107 |                 }
+ 108 |             }
+ 109 |         }
+ 110 |     }
+ 111 | }
+ 112 | 
+ 113 | tasks.matching { it.name == "preBuild" }.configureEach {
+ 114 |     dependsOn(copyAndroidNatives)
+ 115 | }
+
+================================================================================
+FILE: android/src/main/kotlin/com/factorysim/endfield/render/V4PbrWorldRenderer.kt
+================================================================================
+   1 | package com.factorysim.endfield.render
+   2 | 
+   3 | import com.badlogic.gdx.Gdx
+   4 | import com.badlogic.gdx.graphics.Camera
+   5 | import com.badlogic.gdx.graphics.Color
+   6 | import com.badlogic.gdx.graphics.Cubemap
+   7 | import com.badlogic.gdx.graphics.GL20
+   8 | import com.badlogic.gdx.graphics.Pixmap
+   9 | import com.badlogic.gdx.graphics.Texture
+  10 | import com.badlogic.gdx.graphics.VertexAttributes.Usage
+  11 | import com.badlogic.gdx.graphics.g2d.TextureRegion
+  12 | import com.badlogic.gdx.graphics.g3d.Environment
+  13 | import com.badlogic.gdx.graphics.g3d.Material
+  14 | import com.badlogic.gdx.graphics.g3d.Model
+  15 | import com.badlogic.gdx.graphics.g3d.ModelBatch
+  16 | import com.badlogic.gdx.graphics.g3d.ModelInstance
+  17 | import com.badlogic.gdx.graphics.g3d.attributes.BlendingAttribute
+  18 | import com.badlogic.gdx.graphics.g3d.attributes.ColorAttribute
+  19 | import com.badlogic.gdx.graphics.g3d.attributes.DepthTestAttribute
+  20 | import com.badlogic.gdx.graphics.g3d.attributes.TextureAttribute
+  21 | import com.badlogic.gdx.graphics.g3d.decals.CameraGroupStrategy
+  22 | import com.badlogic.gdx.graphics.g3d.decals.Decal
+  23 | import com.badlogic.gdx.graphics.g3d.decals.DecalBatch
+  24 | import com.badlogic.gdx.graphics.g3d.environment.DirectionalLight
+  25 | import com.badlogic.gdx.graphics.g3d.utils.ModelBuilder
+  26 | import com.badlogic.gdx.graphics.glutils.ShapeRenderer
+  27 | import com.badlogic.gdx.math.MathUtils
+  28 | import com.badlogic.gdx.math.Vector3
+  29 | import com.badlogic.gdx.utils.Disposable
+  30 | import com.factorysim.endfield.core.AndonState
+  31 | import com.factorysim.endfield.core.BottleneckStatus
+  32 | import com.factorysim.endfield.core.Direction
+  33 | import com.factorysim.endfield.core.MachineCategory
+  34 | import com.factorysim.endfield.core.MachineType
+  35 | import com.factorysim.endfield.core.MaterialId
+  36 | import com.factorysim.endfield.core.UiThemeState
+  37 | import com.factorysim.endfield.core.V3RuntimeState
+  38 | import com.factorysim.endfield.core.V4AssetManager
+  39 | import com.factorysim.endfield.core.WorkerType
+  40 | import com.factorysim.endfield.core.andonAt
+  41 | import com.factorysim.endfield.core.workerAt
+  42 | import com.factorysim.endfield.logistics.LogisticsNode
+  43 | import com.factorysim.endfield.machines.MachineEntity
+  44 | import com.factorysim.endfield.world.GridCoord
+  45 | import net.mgsx.gltf.scene3d.attributes.PBRColorAttribute
+  46 | import net.mgsx.gltf.scene3d.attributes.PBRCubemapAttribute
+  47 | import net.mgsx.gltf.scene3d.attributes.PBRFloatAttribute
+  48 | import net.mgsx.gltf.scene3d.attributes.PBRTextureAttribute
+  49 | import net.mgsx.gltf.scene3d.lights.DirectionalShadowLight
+  50 | import net.mgsx.gltf.scene3d.scene.Scene
+  51 | import net.mgsx.gltf.scene3d.scene.SceneManager
+  52 | import net.mgsx.gltf.scene3d.shaders.PBRDepthShaderProvider
+  53 | import net.mgsx.gltf.scene3d.shaders.PBRShaderProvider
+  54 | import net.mgsx.gltf.scene3d.utils.IBLBuilder
+  55 | import java.util.EnumSet
+  56 | import kotlin.math.min
+  57 | import kotlin.math.sqrt
+  58 | 
+  59 | /**
+  60 |  * V4 renderer: true PBR (gdx-gltf) with image based lighting, a real-time directional shadow map,
+  61 |  * a normal-mapped mobile-sized concrete floor, ground-mounted Andon beacons, 3D workers and CPU particles.
+  62 |  *
+  63 |  * Any machine / prop whose .glb is missing in [V4AssetManager] falls back to [ProceduralModelFactory]
+  64 |  * geometry (converted to PBR materials on the fly), so the game always renders.
+  65 |  */
+  66 | class V4PbrWorldRenderer(
+  67 |     private val cameraController: IsometricCameraController,
+  68 |     private val assets: V4AssetManager
+  69 | ) : Disposable {
+  70 | 
+  71 |     companion object {
+  72 |         private const val ITEM_Y = 0.27f
+  73 |         private const val TUNNEL_RANGE = 4
+  74 |         private const val DEFAULT_GRID = 32
+  75 |         private const val MAX_BONES = 24
+  76 |         private const val SHADOW_MAP = 2048
+  77 |         private const val FLOOR_TILE_SIZE = 4f
+  78 |         private const val BELT_SCROLL_SPEED = 0.22f
+  79 | 
+  80 |         private const val GROUND_Y = 0.01f
+  81 |         private const val BEACON_DX = 0.36f
+  82 |         private const val BEACON_DZ = 0.36f
+  83 |         private const val WORKER_DX = -0.34f
+  84 |         private const val WORKER_DZ = 0.32f
+  85 |         /** Worker model faces +Z; this yaw turns it toward the machine centre from its corner. */
+  86 |         private val WORKER_FACE_YAW = MathUtils.atan2(-WORKER_DX, -WORKER_DZ) * MathUtils.radiansToDegrees
+  87 | 
+  88 |         private const val TEX_ALBEDO = "textures/floor_albedo.png"
+  89 |         private const val TEX_NORMAL = "textures/floor_normal.png"
+  90 |         private const val TEX_ROUGH = "textures/floor_roughness.png"
+  91 |         private const val PROP_ANDON = "andon_ground"
+  92 |         private const val PROP_HUMAN = "worker_human"
+  93 |         private const val PROP_ROBOT = "worker_robot"
+  94 | 
+  95 |         private const val MAX_PARTICLES = 520
+  96 |         private const val CONVEYOR_BASE_YAW_OFFSET = 180f
+  97 |         private const val FAST_CONVEYOR_BASE_YAW_OFFSET = 180f
+  98 |         private const val UNDERGROUND_BELT_BASE_YAW_OFFSET = 180f
+  99 |         private const val SPLITTER_BASE_YAW_OFFSET = 180f
+ 100 |         private const val MERGER_BASE_YAW_OFFSET = 180f
+ 101 | 
+ 102 |         /** The generated belt meshes all advance along local +Z. */
+ 103 |         private val LOGISTICS_BASE_YAW_OFFSETS = mapOf(
+ 104 |             MachineType.CONVEYOR to CONVEYOR_BASE_YAW_OFFSET,
+ 105 |             MachineType.FAST_CONVEYOR to FAST_CONVEYOR_BASE_YAW_OFFSET,
+ 106 |             MachineType.UNDERGROUND_BELT to UNDERGROUND_BELT_BASE_YAW_OFFSET,
+ 107 |             MachineType.SPLITTER to SPLITTER_BASE_YAW_OFFSET,
+ 108 |             MachineType.MERGER to MERGER_BASE_YAW_OFFSET
+ 109 |         )
+ 110 | 
+ 111 |         /** Only these get a ground Andon beacon + a worker. Utility / Storage / Belts never do. */
+ 112 |         private val PRODUCTION_TYPES: Set<MachineType> = EnumSet.of(
+ 113 |             MachineType.CRUSHER, MachineType.SMELTER, MachineType.MOLDING_MACHINE,
+ 114 |             MachineType.CHEMICAL_MIXER, MachineType.ASSEMBLER,
+ 115 |             MachineType.QC_STATION, MachineType.INCINERATOR
+ 116 |         )
+ 117 |     }
+ 118 | 
+ 119 |     // ------------------------------------------------------------------ public state (frozen contract)
+ 120 | 
+ 121 |     val modelFactory: ProceduralModelFactory = ProceduralModelFactory()
+ 122 | 
+ 123 |     var selectedTile: GridCoord? = null
+ 124 |     var ghost: GhostPreview? = null
+ 125 |     var dragGhostPath: List<Pair<GridCoord, Direction>> = emptyList()
+ 126 |     var powerCoverageTiles: Collection<GridCoord> = emptyList()
+ 127 | 
+ 128 |     // ------------------------------------------------------------------ PBR pipeline
+ 129 | 
+ 130 |     private val realistic = V3RealisticModels(modelFactory)
+ 131 |     private val sceneManager = SceneManager(
+ 132 |         PBRShaderProvider.createDefault(MAX_BONES),
+ 133 |         PBRDepthShaderProvider(com.badlogic.gdx.graphics.g3d.shaders.DepthShader.Config().apply { numBones = MAX_BONES })
+ 134 |     )
+ 135 |     private val sun = DirectionalShadowLight(SHADOW_MAP, SHADOW_MAP, 40f, 40f, 0.1f, 90f)
+ 136 |     private var brdfLut: Texture? = null
+ 137 |     private var diffuseCubemap: Cubemap? = null
+ 138 |     private var specularCubemap: Cubemap? = null
+ 139 |     private var initialised = false
+ 140 |     private var lastDark: Boolean? = null
+ 141 | 
+ 142 |     // plain (non-PBR) pass for belt items and translucent ghosts
+ 143 |     private val plainBatch = ModelBatch()
+ 144 |     private val plainAmbient = ColorAttribute(ColorAttribute.AmbientLight, 0.55f, 0.52f, 0.48f, 1f)
+ 145 |     private val plainSun = DirectionalLight().set(1.0f, 0.96f, 0.88f, -0.55f, -1f, -0.35f)
+ 146 |     private val plainFill = DirectionalLight().set(1.0f, 0.96f, 0.88f, 0.6f, -0.35f, 0.7f)
+ 147 |     private val plainEnv = Environment().apply {
+ 148 |         set(plainAmbient)
+ 149 |         add(plainSun)
+ 150 |         add(plainFill)
+ 151 |     }
+ 152 |     private val shapeRenderer = ShapeRenderer()
+ 153 | 
+ 154 |     private var time = 0f
+ 155 |     private var frame = 0
+ 156 | 
+ 157 |     // floor
+ 158 |     private var floorScene: Scene? = null
+ 159 |     private var floorOwnModel: Model? = null
+ 160 |     private var floorWidth = 0
+ 161 |     private var floorDepth = 0
+ 162 |     private var floorWasPbr = false
+ 163 |     private var floorAttached = false
+ 164 | 
+ 165 |     // dynamic visuals
+ 166 |     private class MachineVisual(val scene: Scene, val procedural: Boolean) {
+ 167 |         var stamp = 0
+ 168 |         var clock = 0f
+ 169 |         var sceneAttached = true
+ 170 |         var beacon: Scene? = null
+ 171 |         var beaconAttached = false
+ 172 |         var beaconGlow: List<Material> = emptyList()
+ 173 |         var beaconState: AndonState? = null
+ 174 |         var worker: Scene? = null
+ 175 |         var workerAttached = false
+ 176 |         var workerRig: WorkerRig? = null
+ 177 |         var workerType: WorkerType? = null
+ 178 |         val fxAcc = FloatArray(3)
+ 179 |     }
+ 180 | 
+ 181 |     private class NodeVisual(val scene: Scene, val procedural: Boolean, val exit: Boolean) {
+ 182 |         var stamp = 0
+ 183 |         var sceneAttached = true
+ 184 |         var scrollOffset = 0f
+ 185 |         var scrollTextures: List<TextureAttribute> = emptyList()
+ 186 |     }
+ 187 | 
+ 188 |     private val machineVisuals = HashMap<MachineEntity, MachineVisual>()
+ 189 |     private val nodeVisuals = HashMap<LogisticsNode, NodeVisual>()
+ 190 |     private val ghostInstances = HashMap<Pair<MachineType, Boolean>, ModelInstance>()
+ 191 |     private val itemInstances = HashMap<MaterialId, ModelInstance>()
+ 192 | 
+ 193 |     // particles
+ 194 |     private val fx = Fx()
+ 195 | 
+ 196 |     // ------------------------------------------------------------------ lifecycle
+ 197 | 
+ 198 |     fun resize(width: Int, height: Int) {
+ 199 |         cameraController.resize(width, height)
+ 200 |     }
+ 201 | 
+ 202 |     private fun ensureInit() {
+ 203 |         if (initialised) return
+ 204 |         initialised = true
+ 205 | 
+ 206 |         sun.direction.set(-0.55f, -1f, -0.35f).nor()
+ 207 |         sceneManager.environment.add(sun)
+ 208 |         sceneManager.setAmbientLight(0.12f)
+ 209 | 
+ 210 |         try {
+ 211 |             val ibl = IBLBuilder.createOutdoor(sun)
+ 212 |             val diffuse = ibl.buildIrradianceMap(32)
+ 213 |             val specular = ibl.buildRadianceMap(7)
+ 214 |             ibl.dispose()
+ 215 |             diffuseCubemap = diffuse
+ 216 |             specularCubemap = specular
+ 217 |             val lut = Texture(Gdx.files.classpath("net/mgsx/gltf/shaders/brdfLUT.png"))
+ 218 |             lut.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+ 219 |             brdfLut = lut
+ 220 |             sceneManager.environment.set(PBRTextureAttribute(PBRTextureAttribute.BRDFLUTTexture, lut))
+ 221 |             sceneManager.environment.set(PBRCubemapAttribute.createSpecularEnv(specular))
+ 222 |             sceneManager.environment.set(PBRCubemapAttribute.createDiffuseEnv(diffuse))
+ 223 |         } catch (t: Throwable) {
+ 224 |             Gdx.app.error("V4PbrWorldRenderer", "IBL setup failed, using direct light only: " + t.message)
+ 225 |         }
+ 226 | 
+ 227 |         fx.init()
+ 228 |     }
+ 229 | 
+ 230 |     fun render(
+ 231 |         delta: Float,
+ 232 |         machines: Collection<MachineEntity>,
+ 233 |         logisticsNodes: Collection<LogisticsNode>,
+ 234 |         timeSec: Float,
+ 235 |         viewportWidth: Int = Gdx.graphics.backBufferWidth,
+ 236 |         viewportHeight: Int = Gdx.graphics.backBufferHeight
+ 237 |     ) {
+ 238 |         time = timeSec
+ 239 |         frame++
+ 240 |         ensureInit()
+ 241 |         cameraController.update(delta)
+ 242 |         sceneManager.setCamera(cameraController.camera)
+ 243 |         applyTheme()
+ 244 |         syncFloor()
+ 245 |         floorScene?.let { floorAttached = setSceneAttached(it, floorAttached, visibleFloor()) }
+ 246 |         syncMachines(machines, delta)
+ 247 |         syncLogistics(logisticsNodes, delta)
+ 248 |         fx.update(delta)
+ 249 | 
+ 250 |         Gdx.gl.glViewport(0, 0, viewportWidth, viewportHeight)
+ 251 |         Gdx.gl.glDepthMask(true)
+ 252 |         val coverage = if (Gdx.graphics.bufferFormat.coverageSampling) GL20.GL_COVERAGE_BUFFER_BIT_NV else 0
+ 253 |         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT or GL20.GL_DEPTH_BUFFER_BIT or coverage)
+ 254 | 
+ 255 |         sceneManager.update(delta)
+ 256 |         sceneManager.render()
+ 257 |         Gdx.gl.glViewport(0, 0, viewportWidth, viewportHeight)
+ 258 | 
+ 259 |         plainBatch.begin(cameraController.camera)
+ 260 |         for (node in logisticsNodes) {
+ 261 |             val x = node.coord.x + 0.5f
+ 262 |             val z = node.coord.z + 0.5f
+ 263 |             if (visible(x, z)) renderItems(node, x, z)
+ 264 |         }
+ 265 |         renderGhost()
+ 266 |         renderDragPath()
+ 267 |         plainBatch.end()
+ 268 | 
+ 269 |         fx.render()
+ 270 |         renderOverlays()
+ 271 |     }
+ 272 | 
+ 273 |     // ------------------------------------------------------------------ theme / lighting
+ 274 | 
+ 275 |     private fun applyTheme() {
+ 276 |         val dark = UiThemeState.isDarkTheme
+ 277 |         if (lastDark == dark) return
+ 278 |         lastDark = dark
+ 279 |         if (dark) {
+ 280 |             Gdx.gl.glClearColor(0.53f, 0.78f, 0.94f, 1f)
+ 281 |             sun.baseColor.set(0.72f, 0.78f, 1.0f, 1f)
+ 282 |             sun.intensity = 1.6f
+ 283 |             sceneManager.setAmbientLight(0.06f)
+ 284 |             plainAmbient.color.set(0.34f, 0.35f, 0.42f, 1f)
+ 285 |             plainSun.color.set(0.5f, 0.44f, 0.38f, 1f)
+ 286 |             plainFill.color.set(0.18f, 0.24f, 0.38f, 1f)
+ 287 |         } else {
+ 288 |             Gdx.gl.glClearColor(0.87f, 0.84f, 0.78f, 1f)
+ 289 |             sun.baseColor.set(1.0f, 0.94f, 0.84f, 1f)
+ 290 |             sun.intensity = 3.2f
+ 291 |             sceneManager.setAmbientLight(0.14f)
+ 292 |             plainAmbient.color.set(0.55f, 0.52f, 0.48f, 1f)
+ 293 |             plainSun.color.set(0.62f, 0.56f, 0.46f, 1f)
+ 294 |             plainFill.color.set(0.18f, 0.22f, 0.3f, 1f)
+ 295 |         }
+ 296 |         sun.updateColor()
+ 297 |     }
+ 298 | 
+ 299 |     // ------------------------------------------------------------------ floor (mobile-sized PBR concrete)
+ 300 | 
+ 301 |     private fun syncFloor() {
+ 302 |         val width = cameraController.grid?.width ?: DEFAULT_GRID
+ 303 |         val depth = cameraController.grid?.height ?: DEFAULT_GRID
+ 304 |         val albedo = assets.getTexture(TEX_ALBEDO)
+ 305 |         val hasPbr = albedo != null
+ 306 |         if (floorScene != null && width == floorWidth && depth == floorDepth && hasPbr == floorWasPbr) return
+ 307 | 
+ 308 |         floorScene?.let { sceneManager.removeScene(it) }
+ 309 |         floorAttached = false
+ 310 |         floorOwnModel?.dispose()
+ 311 |         floorOwnModel = null
+ 312 | 
+ 313 |         val instance: ModelInstance
+ 314 |         if (albedo != null) {
+ 315 |             val model = buildPbrFloor(width, depth, albedo, assets.getTexture(TEX_NORMAL), assets.getTexture(TEX_ROUGH))
+ 316 |             floorOwnModel = model
+ 317 |             instance = ModelInstance(model)
+ 318 |         } else {
+ 319 |             instance = ModelInstance(modelFactory.getFloorModel(width, depth))
+ 320 |             pbrify(instance)
+ 321 |         }
+ 322 |         val scene = Scene(instance)
+ 323 |         sceneManager.addScene(scene, false)
+ 324 |         floorScene = scene
+ 325 |         floorAttached = true
+ 326 |         floorWidth = width
+ 327 |         floorDepth = depth
+ 328 |         floorWasPbr = hasPbr
+ 329 | 
+ 330 |         // shadow frustum follows the factory footprint
+ 331 |         val span = maxOf(width, depth) * 1.45f
+ 332 |         sun.setViewport(span, span, 0.1f, span * 2.4f)
+ 333 |         sun.setCenter(Vector3(width * 0.5f, 0f, depth * 0.5f))
+ 334 |     }
+ 335 | 
+ 336 |     private fun buildPbrFloor(width: Int, depth: Int, albedo: Texture, normal: Texture?, rough: Texture?): Model {
+ 337 |         for (tex in listOfNotNull(albedo, normal, rough)) {
+ 338 |             tex.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat)
+ 339 |             val mip = tex.textureData?.useMipMaps() == true
+ 340 |             tex.setFilter(
+ 341 |                 if (mip) Texture.TextureFilter.MipMapLinearLinear else Texture.TextureFilter.Linear,
+ 342 |                 Texture.TextureFilter.Linear
+ 343 |             )
+ 344 |         }
+ 345 |         val mat = Material("floor_pbr")
+ 346 |         mat.set(PBRColorAttribute.createBaseColorFactor(Color(Color.WHITE)))
+ 347 |         mat.set(PBRTextureAttribute(PBRTextureAttribute.BaseColorTexture, albedo))
+ 348 |         if (normal != null) mat.set(PBRTextureAttribute(PBRTextureAttribute.NormalTexture, normal))
+ 349 |         if (rough != null) mat.set(PBRTextureAttribute(PBRTextureAttribute.MetallicRoughnessTexture, rough))
+ 350 |         // roughness comes from the texture's green channel; metallic factor 0 ignores its blue channel
+ 351 |         mat.set(PBRFloatAttribute.createMetallic(0f))
+ 352 |         mat.set(PBRFloatAttribute.createRoughness(1f))
+ 353 | 
+ 354 |         val mb = ModelBuilder()
+ 355 |         mb.begin()
+ 356 |         val part = mb.part(
+ 357 |             "floor", GL20.GL_TRIANGLES,
+ 358 |             (Usage.Position or Usage.Normal or Usage.TextureCoordinates).toLong(), mat
+ 359 |         )
+ 360 |         val w = width.toFloat()
+ 361 |         val d = depth.toFloat()
+ 362 |         part.setUVRange(0f, 0f, w / FLOOR_TILE_SIZE, d / FLOOR_TILE_SIZE)
+ 363 |         part.rect(
+ 364 |             0f, 0f, d,
+ 365 |             w, 0f, d,
+ 366 |             w, 0f, 0f,
+ 367 |             0f, 0f, 0f,
+ 368 |             0f, 1f, 0f
+ 369 |         )
+ 370 |         return mb.end()
+ 371 |     }
+ 372 | 
+ 373 |     // ------------------------------------------------------------------ helpers
+ 374 | 
+ 375 |     private fun visible(x: Float, z: Float): Boolean =
+ 376 |         cameraController.camera.frustum.sphereInFrustum(x, 0.6f, z, 1.2f)
+ 377 | 
+ 378 |     private fun visibleFloor(): Boolean {
+ 379 |         val radius = sqrt(floorWidth * floorWidth + floorDepth * floorDepth) * 0.5f
+ 380 |         return cameraController.camera.frustum.sphereInFrustum(
+ 381 |             floorWidth * 0.5f, 0f, floorDepth * 0.5f, radius
+ 382 |         )
+ 383 |     }
+ 384 | 
+ 385 |     private fun yawOf(direction: Direction): Float = when (direction) {
+ 386 |         Direction.EAST -> 0f
+ 387 |         Direction.NORTH -> 90f
+ 388 |         Direction.WEST -> 180f
+ 389 |         Direction.SOUTH -> -90f
+ 390 |     }
+ 391 | 
+ 392 |     private fun machineYawOf(type: MachineType, direction: Direction): Float =
+ 393 |         LOGISTICS_BASE_YAW_OFFSETS[type]?.let { -direction.ordinal * 90f + it } ?: yawOf(direction)
+ 394 | 
+ 395 |     private fun place(instance: ModelInstance, x: Float, z: Float, facing: Direction, type: MachineType) {
+ 396 |         instance.transform.idt().translate(x, 0f, z).rotate(Vector3.Y, machineYawOf(type, facing))
+ 397 |     }
+ 398 | 
+ 399 |     /** Places an object at a local offset of the machine's tile, rotated together with `machine.facing`. */
+ 400 |     private fun placeLocal(
+ 401 |         instance: ModelInstance, x: Float, z: Float, facing: Direction,
+ 402 |         lx: Float, ly: Float, lz: Float, extraYaw: Float
+ 403 |     ) {
+ 404 |         instance.transform.idt()
+ 405 |             .translate(x, 0f, z)
+ 406 |             .rotate(Vector3.Y, yawOf(facing))
+ 407 |             .translate(lx, ly, lz)
+ 408 |             .rotate(Vector3.Y, extraYaw)
+ 409 |     }
+ 410 | 
+ 411 |     private fun prop(name: String) =
+ 412 |         assets.getPropScene(name) ?: assets.getPropScene("models/props/$name.glb")
+ 413 | 
+ 414 |     private fun removeScene(scene: Scene?) {
+ 415 |         if (scene != null) sceneManager.removeScene(scene)
+ 416 |     }
+ 417 | 
+ 418 |     private fun setSceneAttached(scene: Scene, attached: Boolean, shouldAttach: Boolean): Boolean {
+ 419 |         if (attached == shouldAttach) return attached
+ 420 |         if (shouldAttach) sceneManager.addScene(scene, false) else sceneManager.removeScene(scene)
+ 421 |         return shouldAttach
+ 422 |     }
+ 423 | 
+ 424 |     private fun startFirstAnimation(scene: Scene) {
+ 425 |         val controller = scene.animationController ?: return
+ 426 |         val first = scene.modelInstance.animations.firstOrNull() ?: return
+ 427 |         controller.setAnimation(first.id, -1)
+ 428 |     }
+ 429 | 
+ 430 |     // ------------------------------------------------------------------ machines
+ 431 | 
+ 432 |     private fun createMachineVisual(machine: MachineEntity): MachineVisual {
+ 433 |         val asset = assets.getMachineScene(machine.type)
+ 434 |         val visual = if (asset != null) {
+ 435 |             val scene = Scene(asset.scene)
+ 436 |             startFirstAnimation(scene)
+ 437 |             MachineVisual(scene, false)
+ 438 |         } else {
+ 439 |             val inst = ModelInstance(modelFactory.getMachineModel(machine.type))
+ 440 |             pbrify(inst)
+ 441 |             MachineVisual(Scene(inst), true)
+ 442 |         }
+ 443 |         sceneManager.addScene(visual.scene, false)
+ 444 |         return visual
+ 445 |     }
+ 446 | 
+ 447 |     private fun disposeMachineVisual(v: MachineVisual) {
+ 448 |         removeScene(v.scene)
+ 449 |         removeScene(v.beacon)
+ 450 |         removeScene(v.worker)
+ 451 |     }
+ 452 | 
+ 453 |     private fun syncMachines(machines: Collection<MachineEntity>, delta: Float) {
+ 454 |         for (machine in machines) {
+ 455 |             val v = machineVisuals.getOrPut(machine) { createMachineVisual(machine) }
+ 456 |             v.stamp = frame
+ 457 |             updateMachine(v, machine, delta)
+ 458 |         }
+ 459 |         if (machineVisuals.size > machines.size) {
+ 460 |             val it = machineVisuals.entries.iterator()
+ 461 |             while (it.hasNext()) {
+ 462 |                 val e = it.next()
+ 463 |                 if (e.value.stamp != frame) {
+ 464 |                     disposeMachineVisual(e.value)
+ 465 |                     it.remove()
+ 466 |                 }
+ 467 |             }
+ 468 |         }
+ 469 |     }
+ 470 | 
+ 471 |     private fun updateMachine(v: MachineVisual, machine: MachineEntity, delta: Float) {
+ 472 |         val x = machine.coord.x + 0.5f
+ 473 |         val z = machine.coord.z + 0.5f
+ 474 |         val status = machine.metrics.status
+ 475 |         val working = status != BottleneckStatus.NO_POWER_GRAY &&
+ 476 |             (machine.isCrafting || machine.type.category == MachineCategory.UTILITY)
+ 477 |         if (working) v.clock += delta
+ 478 | 
+ 479 |         val instance = v.scene.modelInstance
+ 480 |         val inView = visible(x, z)
+ 481 |         v.sceneAttached = setSceneAttached(v.scene, v.sceneAttached, inView)
+ 482 |         place(instance, x, z, machine.facing, machine.type)
+ 483 |         if (v.procedural) {
+ 484 |             modelFactory.animate(instance, v.clock + (machine.coord.x * 7 + machine.coord.z * 13) * 0.1f)
+ 485 |         } else {
+ 486 |             v.scene.animationController?.paused = !working
+ 487 |         }
+ 488 | 
+ 489 |         if (machine.type in PRODUCTION_TYPES) {
+ 490 |             updateBeacon(v, machine, x, z)
+ 491 |             updateWorker(v, machine, x, z, working)
+ 492 |         } else {
+ 493 |             // Utility / Storage / Belts: never an Andon lamp, never a worker.
+ 494 |             if (v.beacon != null) { removeScene(v.beacon); v.beacon = null; v.beaconAttached = false; v.beaconGlow = emptyList(); v.beaconState = null }
+ 495 |             if (v.worker != null) { removeScene(v.worker); v.worker = null; v.workerAttached = false; v.workerRig = null; v.workerType = null }
+ 496 |         }
+ 497 | 
+ 498 |         if (working && inView) emitParticles(v, machine, x, z, delta)
+ 499 |     }
+ 500 | 
+ 501 |     // ------------------------------------------------------------------ ground Andon beacon
+ 502 | 
+ 503 |     private fun andonStateFor(machine: MachineEntity): AndonState {
+ 504 |         val coord = machine.coord
+ 505 |         val fallback = when {
+ 506 |             V3RuntimeState.workerAt(coord)?.isBroken == true -> AndonState.BROKEN_RED
+ 507 |             !machine.isPowered -> AndonState.NO_POWER_GRAY
+ 508 |             else -> AndonState.RUNNING_GREEN
+ 509 |         }
+ 510 |         return V3RuntimeState.andonAt(coord, fallback)
+ 511 |     }
+ 512 | 
+ 513 |     private fun createBeacon(v: MachineVisual, state: AndonState) {
+ 514 |         val asset = prop(PROP_ANDON)
+ 515 |         val scene: Scene
+ 516 |         val glow: List<Material>
+ 517 |         if (asset != null) {
+ 518 |             scene = Scene(asset.scene)
+ 519 |             val all = scene.modelInstance.materials.toList()
+ 520 |             val named = all.filter { m ->
+ 521 |                 val id = (m.id ?: "").lowercase()
+ 522 |                 id.contains("lens") || id.contains("glow") || id.contains("lamp") ||
+ 523 |                     id.contains("light") || id.contains("led") || id.contains("emissive")
+ 524 |             }
+ 525 |             glow = if (named.isNotEmpty()) named else all
+ 526 |         } else {
+ 527 |             val inst = ModelInstance(realistic.getGroundAndonModel(state))
+ 528 |             pbrify(inst)
+ 529 |             scene = Scene(inst)
+ 530 |             glow = listOfNotNull(inst.getMaterial(V3RealisticModels.GLOW_ID))
+ 531 |         }
+ 532 |         sceneManager.addScene(scene, false)
+ 533 |         v.beacon = scene
+ 534 |         v.beaconAttached = true
+ 535 |         v.beaconGlow = glow
+ 536 |         v.beaconState = state
+ 537 |     }
+ 538 | 
+ 539 |     private fun updateBeacon(v: MachineVisual, machine: MachineEntity, x: Float, z: Float) {
+ 540 |         val state = andonStateFor(machine)
+ 541 |         if (v.beacon == null) createBeacon(v, state)
+ 542 |         val scene = v.beacon ?: return
+ 543 |         v.beaconAttached = setSceneAttached(scene, v.beaconAttached, visible(x, z))
+ 544 |         placeLocal(scene.modelInstance, x, z, machine.facing, BEACON_DX, GROUND_Y, BEACON_DZ, 0f)
+ 545 | 
+ 546 |         val phase = machine.coord.x * 0.37f + machine.coord.z * 0.61f
+ 547 |         tintBeacon(v.beaconGlow, state, pulseFactor(state, time, phase))
+ 548 |         v.beaconState = state
+ 549 |     }
+ 550 | 
+ 551 |     private fun smoothstep(s: Float): Float = s * s * (3f - 2f * s)
+ 552 | 
+ 553 |     private fun pulseFactor(state: AndonState, t: Float, phase: Float): Float = when (state) {
+ 554 |         AndonState.RUNNING_GREEN -> 1f
+ 555 |         AndonState.WARNING_YELLOW -> {
+ 556 |             val s = 0.5f + 0.5f * MathUtils.sin(MathUtils.PI2 * 0.8f * t + phase)
+ 557 |             0.25f + 0.75f * smoothstep(s)
+ 558 |         }
+ 559 |         AndonState.BROKEN_RED -> {
+ 560 |             val s = 0.5f + 0.5f * MathUtils.sin(MathUtils.PI2 * 1.8f * t + phase)
+ 561 |             0.10f + 0.90f * smoothstep(s)
+ 562 |         }
+ 563 |         AndonState.NO_POWER_GRAY -> 0.6f
+ 564 |     }
+ 565 | 
+ 566 |     private fun tintBeacon(glow: List<Material>, state: AndonState, f: Float) {
+ 567 |         val e = AndonPalette.emissive(state)
+ 568 |         val d = AndonPalette.diffuse(state)
+ 569 |         val k = 0.6f + 0.4f * f
+ 570 |         val boost = 1.7f
+ 571 |         for (m in glow) {
+ 572 |             val em = m.get(ColorAttribute.Emissive) as? ColorAttribute
+ 573 |             if (em != null) em.color.set(e.r * f * boost, e.g * f * boost, e.b * f * boost, 1f)
+ 574 |             else m.set(ColorAttribute.createEmissive(e.r * f * boost, e.g * f * boost, e.b * f * boost, 1f))
+ 575 | 
+ 576 |             (m.get(ColorAttribute.Diffuse) as? ColorAttribute)?.color?.set(d.r * k, d.g * k, d.b * k, 1f)
+ 577 |             (m.get(PBRColorAttribute.BaseColorFactor) as? PBRColorAttribute)?.color?.set(d.r * k, d.g * k, d.b * k, 1f)
+ 578 |         }
+ 579 |     }
+ 580 | 
+ 581 |     // ------------------------------------------------------------------ 3D workers
+ 582 | 
+ 583 |     private fun updateWorker(v: MachineVisual, machine: MachineEntity, x: Float, z: Float, working: Boolean) {
+ 584 |         val assignment = V3RuntimeState.workerAt(machine.coord)
+ 585 |         if (assignment == null) {
+ 586 |             if (v.worker != null) { removeScene(v.worker); v.worker = null; v.workerAttached = false; v.workerRig = null; v.workerType = null }
+ 587 |             return
+ 588 |         }
+ 589 |         if (v.worker == null || v.workerType != assignment.type) {
+ 590 |             removeScene(v.worker)
+ 591 |             v.workerAttached = false
+ 592 |             val asset = prop(if (assignment.type == WorkerType.HUMAN) PROP_HUMAN else PROP_ROBOT)
+ 593 |             if (asset != null) {
+ 594 |                 val scene = Scene(asset.scene)
+ 595 |                 startFirstAnimation(scene)
+ 596 |                 v.worker = scene
+ 597 |                 v.workerRig = null
+ 598 |             } else {
+ 599 |                 val rig = realistic.createWorkerRig(assignment.type)
+ 600 |                 v.worker = Scene(rig.instance)
+ 601 |                 v.workerRig = rig
+ 602 |             }
+ 603 |             v.workerType = assignment.type
+ 604 |             sceneManager.addScene(v.worker, false)
+ 605 |             v.workerAttached = true
+ 606 |         }
+ 607 |         val scene = v.worker ?: return
+ 608 |         v.workerAttached = setSceneAttached(scene, v.workerAttached, visible(x, z))
+ 609 |         val broken = assignment.isBroken
+ 610 |         val active = working && !broken
+ 611 |         val seed = machine.coord.x * 0.9f + machine.coord.z * 1.3f
+ 612 | 
+ 613 |         val bob = if (assignment.type == WorkerType.HUMAN) {
+ 614 |             MathUtils.sin(time * (if (active) 6f else 1.6f) + seed) * (if (active) 0.004f else 0.0015f)
+ 615 |         } else 0f
+ 616 |         val sway = if (assignment.type == WorkerType.HUMAN && !broken)
+ 617 |             MathUtils.sin(time * 0.7f + seed) * 4f else 0f
+ 618 | 
+ 619 |         placeLocal(scene.modelInstance, x, z, machine.facing, WORKER_DX, GROUND_Y + bob, WORKER_DZ, WORKER_FACE_YAW + sway)
+ 620 | 
+ 621 |         val rig = v.workerRig
+ 622 |         if (rig != null) {
+ 623 |             rig.animate(time + seed, active, assignment.isFatigued, broken)
+ 624 |         } else {
+ 625 |             scene.animationController?.paused = !active
+ 626 |         }
+ 627 |     }
+ 628 | 
+ 629 |     // ------------------------------------------------------------------ logistics (belts, splitters, tunnels)
+ 630 | 
+ 631 |     private fun createNodeVisual(node: LogisticsNode, exit: Boolean): NodeVisual {
+ 632 |         val asset = if (exit) null else assets.getMachineScene(node.type)
+ 633 |         val visual = if (asset != null) {
+ 634 |             val scene = Scene(asset.scene).also { startFirstAnimation(it) }
+ 635 |             NodeVisual(scene, false, exit).also {
+ 636 |                 it.scrollTextures = cloneBeltTextureAttributes(scene.modelInstance)
+ 637 |                 applyLogisticsEmissive(scene.modelInstance, node.type)
+ 638 |             }
+ 639 |         } else {
+ 640 |             val model = if (exit) modelFactory.getUndergroundExitModel() else modelFactory.getMachineModel(node.type)
+ 641 |             val inst = ModelInstance(model)
+ 642 |             pbrify(inst)
+ 643 |             NodeVisual(Scene(inst), true, exit).also {
+ 644 |                 it.scrollTextures = cloneBeltTextureAttributes(inst)
+ 645 |                 applyLogisticsEmissive(inst, node.type)
+ 646 |             }
+ 647 |         }
+ 648 |         sceneManager.addScene(visual.scene, false)
+ 649 |         return visual
+ 650 |     }
+ 651 | 
+ 652 |     private fun cloneBeltTextureAttributes(instance: ModelInstance): List<TextureAttribute> {
+ 653 |         val scrolling = ArrayList<TextureAttribute>()
+ 654 |         for (material in instance.materials) {
+ 655 |             val baseColor = material.get(PBRTextureAttribute.BaseColorTexture) as? TextureAttribute
+ 656 |             val diffuse = material.get(TextureAttribute.Diffuse) as? TextureAttribute
+ 657 |             for (attribute in listOfNotNull(baseColor, diffuse).distinct()) {
+ 658 |                 val copy = attribute.copy() as TextureAttribute
+ 659 |                 material.set(copy)
+ 660 |                 scrolling.add(copy)
+ 661 |             }
+ 662 |         }
+ 663 |         return scrolling
+ 664 |     }
+ 665 | 
+ 666 |     private fun applyLogisticsEmissive(instance: ModelInstance, type: MachineType) {
+ 667 |         for (material in instance.materials) {
+ 668 |             val id = (material.id ?: "").lowercase()
+ 669 |             val tint = when {
+ 670 |                 type == MachineType.FAST_CONVEYOR && (id.contains("chassis") || id.contains("steel")) ->
+ 671 |                     Color(0.5f, 0.18f, 0.035f, 1f)
+ 672 |                 type == MachineType.SPLITTER && id.contains("glow") -> Color(0.08f, 1f, 0.34f, 1f)
+ 673 |                 type == MachineType.MERGER && id.contains("glow") -> Color(1f, 0.48f, 0.04f, 1f)
+ 674 |                 else -> null
+ 675 |             } ?: continue
+ 676 |             material.set(ColorAttribute.createEmissive(tint.r, tint.g, tint.b, tint.a))
+ 677 |         }
+ 678 |     }
+ 679 | 
+ 680 |     private fun syncLogistics(nodes: Collection<LogisticsNode>, delta: Float) {
+ 681 |         for (node in nodes) {
+ 682 |             val exit = node.type == MachineType.UNDERGROUND_BELT && isTunnelExit(node)
+ 683 |             var v = nodeVisuals[node]
+ 684 |             if (v == null || v.exit != exit) {
+ 685 |                 if (v != null) removeScene(v.scene)
+ 686 |                 v = createNodeVisual(node, exit)
+ 687 |                 nodeVisuals[node] = v
+ 688 |             }
+ 689 |             v.stamp = frame
+ 690 |             val instance = v.scene.modelInstance
+ 691 |             val x = node.coord.x + 0.5f
+ 692 |             val z = node.coord.z + 0.5f
+ 693 |             val inView = visible(x, z)
+ 694 |             v.sceneAttached = setSceneAttached(v.scene, v.sceneAttached, inView)
+ 695 |             place(instance, x, z, node.facing, node.type)
+ 696 |             if (inView && v.scrollTextures.isNotEmpty()) {
+ 697 |                 val speed = if (node.type == MachineType.FAST_CONVEYOR) 2f else 1f
+ 698 |                 v.scrollOffset = (v.scrollOffset + delta * BELT_SCROLL_SPEED * speed) % 1f
+ 699 |                 for (attribute in v.scrollTextures) {
+ 700 |                     attribute.offsetU = 0f
+ 701 |                     attribute.offsetV = v.scrollOffset
+ 702 |                 }
+ 703 |             }
+ 704 |             if (v.procedural) modelFactory.animate(instance, time)
+ 705 |         }
+ 706 |         if (nodeVisuals.size > nodes.size) {
+ 707 |             val it = nodeVisuals.entries.iterator()
+ 708 |             while (it.hasNext()) {
+ 709 |                 val e = it.next()
+ 710 |                 if (e.value.stamp != frame) {
+ 711 |                     removeScene(e.value.scene)
+ 712 |                     it.remove()
+ 713 |                 }
+ 714 |             }
+ 715 |         }
+ 716 |     }
+ 717 | 
+ 718 |     /** An underground belt with no partner ahead but one behind is drawn as the exit. */
+ 719 |     private fun isTunnelExit(node: LogisticsNode): Boolean =
+ 720 |         !hasTunnelPartner(node, node.facing) && hasTunnelPartner(node, node.facing.opposite())
+ 721 | 
+ 722 |     private fun hasTunnelPartner(node: LogisticsNode, search: Direction): Boolean {
+ 723 |         val grid = cameraController.grid ?: return false
+ 724 |         var coord = node.coord
+ 725 |         repeat(TUNNEL_RANGE) {
+ 726 |             coord = coord.step(search)
+ 727 |             val other = grid.getCell(coord)?.logistics
+ 728 |             if (other != null && other.type == MachineType.UNDERGROUND_BELT && other.facing == node.facing) {
+ 729 |                 return true
+ 730 |             }
+ 731 |         }
+ 732 |         return false
+ 733 |     }
+ 734 | 
+ 735 |     private fun renderItems(node: LogisticsNode, x: Float, z: Float) {
+ 736 |         for (item in node.itemsOnBelt) {
+ 737 |             var progress = item.progress.coerceIn(0f, 1f)
+ 738 |             if (node.type == MachineType.SPLITTER) progress = min(progress, 0.5f)
+ 739 |             val travel = if (progress < 0.5f) item.entryDirection else node.facing
+ 740 |             val offset = progress - 0.5f
+ 741 |             val instance = itemInstances.getOrPut(item.material) {
+ 742 |                 ModelInstance(modelFactory.getItemModel(item.material))
+ 743 |             }
+ 744 |             instance.transform.idt()
+ 745 |                 .translate(x + travel.dx * offset, ITEM_Y, z + travel.dz * offset)
+ 746 |                 .rotate(Vector3.Y, yawOf(travel))
+ 747 |             plainBatch.render(instance, plainEnv)
+ 748 |         }
+ 749 |     }
+ 750 | 
+ 751 |     // ------------------------------------------------------------------ ghosts
+ 752 | 
+ 753 |     private fun ghostInstance(type: MachineType, valid: Boolean): ModelInstance =
+ 754 |         ghostInstances.getOrPut(Pair(type, valid)) {
+ 755 |             val instance = ModelInstance(modelFactory.getMachineModel(type))
+ 756 |             val tint = if (valid) Color(0.15f, 0.85f, 0.75f, 1f) else Color(1f, 0.25f, 0.18f, 1f)
+ 757 |             for (material in instance.materials) {
+ 758 |                 material.remove(TextureAttribute.Diffuse)
+ 759 |                 material.set(ColorAttribute.createDiffuse(tint))
+ 760 |                 material.set(ColorAttribute.createEmissive(tint.r * 0.45f, tint.g * 0.45f, tint.b * 0.45f, 1f))
+ 761 |                 material.set(BlendingAttribute(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA, 0.5f))
+ 762 |                 material.set(DepthTestAttribute(GL20.GL_LEQUAL, false))
+ 763 |             }
+ 764 |             instance
+ 765 |         }
+ 766 | 
+ 767 |     private fun renderTranslucent(type: MachineType, valid: Boolean, coord: GridCoord, facing: Direction) {
+ 768 |         if (!visible(coord.x + 0.5f, coord.z + 0.5f)) return
+ 769 |         val instance = ghostInstance(type, valid)
+ 770 |         val opacity = 0.48f + 0.14f * MathUtils.sin(time * 5f)
+ 771 |         for (material in instance.materials) {
+ 772 |             (material.get(BlendingAttribute.Type) as? BlendingAttribute)?.opacity = opacity
+ 773 |         }
+ 774 |         modelFactory.animate(instance, time)
+ 775 |         place(instance, coord.x + 0.5f, coord.z + 0.5f, facing, type)
+ 776 |         plainBatch.render(instance, plainEnv)
+ 777 |     }
+ 778 | 
+ 779 |     private fun renderGhost() {
+ 780 |         val preview = ghost ?: return
+ 781 |         renderTranslucent(preview.type, preview.valid, preview.coord, preview.facing)
+ 782 |     }
+ 783 | 
+ 784 |     private fun renderDragPath() {
+ 785 |         val type = if (ghost?.type == MachineType.FAST_CONVEYOR) MachineType.FAST_CONVEYOR else MachineType.CONVEYOR
+ 786 |         for ((coord, facing) in dragGhostPath) {
+ 787 |             renderTranslucent(type, isFree(coord), coord, facing)
+ 788 |         }
+ 789 |     }
+ 790 | 
+ 791 |     private fun isFree(coord: GridCoord): Boolean = cameraController.grid?.canPlace(coord) ?: true
+ 792 | 
+ 793 |     // ------------------------------------------------------------------ particles (smoke / sparks / heat shimmer)
+ 794 | 
+ 795 |     private fun due(acc: FloatArray, i: Int, rate: Float, delta: Float): Int {
+ 796 |         acc[i] += rate * delta
+ 797 |         val n = acc[i].toInt()
+ 798 |         acc[i] -= n.toFloat()
+ 799 |         return n.coerceAtMost(3)
+ 800 |     }
+ 801 | 
+ 802 |     private fun emitParticles(v: MachineVisual, machine: MachineEntity, x: Float, z: Float, delta: Float) {
+ 803 |         if (fx.count() >= MAX_PARTICLES) return
+ 804 |         val h = modelFactory.getMachineHeight(machine.type)
+ 805 |         val acc = v.fxAcc
+ 806 |         when (machine.type) {
+ 807 |             MachineType.SMELTER -> {
+ 808 |                 repeat(due(acc, 0, 5f, delta)) { fx.smoke(x, h, z, 0.30f, 0.30f, 0.32f, 0.38f) }
+ 809 |                 repeat(due(acc, 1, 4f, delta)) { fx.shimmer(x, h, z) }
+ 810 |                 repeat(due(acc, 2, 3f, delta)) { fx.spark(x, h * 0.7f, z, 1.0f, 0.62f, 0.15f) }
+ 811 |             }
+ 812 |             MachineType.INCINERATOR -> {
+ 813 |                 repeat(due(acc, 0, 6f, delta)) { fx.smoke(x, h, z, 0.12f, 0.12f, 0.13f, 0.5f) }
+ 814 |                 repeat(due(acc, 1, 6f, delta)) { fx.shimmer(x, h, z) }
+ 815 |                 repeat(due(acc, 2, 4f, delta)) { fx.spark(x, h, z, 1.0f, 0.38f, 0.08f) }
+ 816 |             }
+ 817 |             MachineType.CRUSHER -> {
+ 818 |                 repeat(due(acc, 0, 3f, delta)) { fx.smoke(x, h * 0.35f, z, 0.55f, 0.48f, 0.38f, 0.28f) }
+ 819 |                 repeat(due(acc, 2, 4f, delta)) { fx.spark(x, h * 0.5f, z, 1.0f, 0.8f, 0.4f) }
+ 820 |             }
+ 821 |             MachineType.POWER_GENERATOR ->
+ 822 |                 repeat(due(acc, 0, 3f, delta)) { fx.smoke(x, h, z, 0.5f, 0.5f, 0.52f, 0.22f) }
+ 823 |             MachineType.MOLDING_MACHINE ->
+ 824 |                 repeat(due(acc, 1, 3f, delta)) { fx.shimmer(x, h * 0.9f, z) }
+ 825 |             MachineType.CHEMICAL_MIXER ->
+ 826 |                 repeat(due(acc, 0, 2f, delta)) { fx.smoke(x, h, z, 0.78f, 0.9f, 0.82f, 0.2f) }
+ 827 |             MachineType.ASSEMBLER ->
+ 828 |                 repeat(due(acc, 2, 2f, delta)) { fx.spark(x, h * 0.6f, z, 0.7f, 0.85f, 1.0f) }
+ 829 |             else -> {}
+ 830 |         }
+ 831 |     }
+ 832 | 
+ 833 |     private inner class Fx {
+ 834 |         private inner class Particle(val decal: Decal) {
+ 835 |             var x = 0f; var y = 0f; var z = 0f
+ 836 |             var vx = 0f; var vy = 0f; var vz = 0f
+ 837 |             var age = 0f; var life = 1f
+ 838 |             var s0 = 0.1f; var s1 = 0.1f
+ 839 |             var r = 1f; var g = 1f; var b = 1f; var a = 1f
+ 840 |             var additive = false
+ 841 |             var gravity = 0f; var drag = 0f
+ 842 |         }
+ 843 | 
+ 844 |         private var texture: Texture? = null
+ 845 |         private var region: TextureRegion? = null
+ 846 |         private var batch: DecalBatch? = null
+ 847 |         private val live = ArrayList<Particle>(MAX_PARTICLES)
+ 848 |         private val pool = ArrayList<Particle>(MAX_PARTICLES)
+ 849 | 
+ 850 |         fun count(): Int = live.size
+ 851 | 
+ 852 |         fun init() {
+ 853 |             val size = 64
+ 854 |             val pm = Pixmap(size, size, Pixmap.Format.RGBA8888)
+ 855 |             for (py in 0 until size) for (px in 0 until size) {
+ 856 |                 val dx = (px - 31.5f) / 32f
+ 857 |                 val dy = (py - 31.5f) / 32f
+ 858 |                 val d = sqrt(dx * dx + dy * dy)
+ 859 |                 var a = (1f - d).coerceIn(0f, 1f)
+ 860 |                 a = a * a * (3f - 2f * a)
+ 861 |                 pm.setColor(1f, 1f, 1f, a)
+ 862 |                 pm.drawPixel(px, py)
+ 863 |             }
+ 864 |             val tex = Texture(pm)
+ 865 |             pm.dispose()
+ 866 |             tex.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+ 867 |             texture = tex
+ 868 |             region = TextureRegion(tex)
+ 869 |             batch = DecalBatch(CameraGroupStrategy(cameraController.camera))
+ 870 |         }
+ 871 | 
+ 872 |         private fun obtain(): Particle {
+ 873 |             if (pool.isNotEmpty()) return pool.removeAt(pool.size - 1)
+ 874 |             val d = Decal.newDecal(1f, 1f, region, GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+ 875 |             return Particle(d)
+ 876 |         }
+ 877 | 
+ 878 |         private fun spawn(
+ 879 |             x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float,
+ 880 |             life: Float, s0: Float, s1: Float,
+ 881 |             r: Float, g: Float, b: Float, a: Float,
+ 882 |             additive: Boolean, gravity: Float, drag: Float
+ 883 |         ) {
+ 884 |             if (live.size >= MAX_PARTICLES || region == null) return
+ 885 |             val p = obtain()
+ 886 |             p.x = x; p.y = y; p.z = z
+ 887 |             p.vx = vx; p.vy = vy; p.vz = vz
+ 888 |             p.age = 0f; p.life = life
+ 889 |             p.s0 = s0; p.s1 = s1
+ 890 |             p.r = r; p.g = g; p.b = b; p.a = a
+ 891 |             p.additive = additive; p.gravity = gravity; p.drag = drag
+ 892 |             live.add(p)
+ 893 |         }
+ 894 | 
+ 895 |         fun smoke(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, a: Float) {
+ 896 |             spawn(
+ 897 |                 x + MathUtils.random(-0.12f, 0.12f), y + 0.05f, z + MathUtils.random(-0.12f, 0.12f),
+ 898 |                 MathUtils.random(-0.05f, 0.05f) + 0.04f, MathUtils.random(0.22f, 0.36f), MathUtils.random(-0.05f, 0.05f),
+ 899 |                 MathUtils.random(1.8f, 2.8f), 0.12f, MathUtils.random(0.45f, 0.7f),
+ 900 |                 r, g, b, a, false, -0.02f, 0.25f
+ 901 |             )
+ 902 |         }
+ 903 | 
+ 904 |         fun shimmer(x: Float, y: Float, z: Float) {
+ 905 |             spawn(
+ 906 |                 x + MathUtils.random(-0.15f, 0.15f), y + 0.08f, z + MathUtils.random(-0.15f, 0.15f),
+ 907 |                 MathUtils.random(-0.03f, 0.03f), MathUtils.random(0.35f, 0.5f), MathUtils.random(-0.03f, 0.03f),
+ 908 |                 MathUtils.random(1.0f, 1.5f), 0.22f, 0.5f,
+ 909 |                 1f, 0.95f, 0.9f, 0.07f, false, 0f, 0.3f
+ 910 |             )
+ 911 |         }
+ 912 | 
+ 913 |         fun spark(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float) {
+ 914 |             val ang = MathUtils.random(0f, MathUtils.PI2)
+ 915 |             val sp = MathUtils.random(0.5f, 1.3f)
+ 916 |             spawn(
+ 917 |                 x + MathUtils.random(-0.2f, 0.2f), y, z + MathUtils.random(-0.2f, 0.2f),
+ 918 |                 MathUtils.cos(ang) * sp, MathUtils.random(0.6f, 1.4f), MathUtils.sin(ang) * sp,
+ 919 |                 MathUtils.random(0.35f, 0.7f), 0.035f, 0.012f,
+ 920 |                 r, g, b, 1f, true, 3.2f, 0.4f
+ 921 |             )
+ 922 |         }
+ 923 | 
+ 924 |         fun update(delta: Float) {
+ 925 |             var i = live.size - 1
+ 926 |             while (i >= 0) {
+ 927 |                 val p = live[i]
+ 928 |                 p.age += delta
+ 929 |                 if (p.age >= p.life) {
+ 930 |                     live[i] = live[live.size - 1]
+ 931 |                     live.removeAt(live.size - 1)
+ 932 |                     pool.add(p)
+ 933 |                 } else {
+ 934 |                     p.vy -= p.gravity * delta
+ 935 |                     val damp = (1f - p.drag * delta).coerceAtLeast(0f)
+ 936 |                     p.vx *= damp; p.vz *= damp
+ 937 |                     if (p.vy > 0f) p.vy *= damp
+ 938 |                     p.x += p.vx * delta
+ 939 |                     p.y += p.vy * delta
+ 940 |                     p.z += p.vz * delta
+ 941 |                     if (p.y < 0.02f) p.y = 0.02f
+ 942 |                 }
+ 943 |                 i--
+ 944 |             }
+ 945 |         }
+ 946 | 
+ 947 |         fun render() {
+ 948 |             val db = batch ?: return
+ 949 |             if (live.isEmpty()) return
+ 950 |             val cam: Camera = cameraController.camera
+ 951 |             for (p in live) {
+ 952 |                 val t = p.age / p.life
+ 953 |                 val size = MathUtils.lerp(p.s0, p.s1, t)
+ 954 |                 val fade = min(1f, t * 7f) * (1f - t)
+ 955 |                 val d = p.decal
+ 956 |                 d.setPosition(p.x, p.y, p.z)
+ 957 |                 d.setDimensions(size, size)
+ 958 |                 d.setColor(p.r, p.g, p.b, p.a * fade)
+ 959 |                 d.lookAt(cam.position, cam.up)
+ 960 |                 if (p.additive) d.setBlending(GL20.GL_SRC_ALPHA, GL20.GL_ONE)
+ 961 |                 else d.setBlending(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+ 962 |                 db.add(d)
+ 963 |             }
+ 964 |             db.flush()
+ 965 |             Gdx.gl.glDepthMask(true)
+ 966 |             Gdx.gl.glDisable(GL20.GL_BLEND)
+ 967 |         }
+ 968 | 
+ 969 |         fun dispose() {
+ 970 |             batch?.dispose()
+ 971 |             texture?.dispose()
+ 972 |             live.clear()
+ 973 |             pool.clear()
+ 974 |         }
+ 975 |     }
+ 976 | 
+ 977 |     // ------------------------------------------------------------------ 2D overlays on the floor
+ 978 | 
+ 979 |     private fun beginFloorLayer(height: Float) {
+ 980 |         shapeRenderer.identity()
+ 981 |         shapeRenderer.rotate(1f, 0f, 0f, 90f)
+ 982 |         shapeRenderer.translate(0f, 0f, -height)
+ 983 |         shapeRenderer.begin(ShapeRenderer.ShapeType.Filled)
+ 984 |     }
+ 985 | 
+ 986 |     private fun frame(x: Float, z: Float, size: Float, thickness: Float) {
+ 987 |         shapeRenderer.rect(x, z, size, thickness)
+ 988 |         shapeRenderer.rect(x, z + size - thickness, size, thickness)
+ 989 |         shapeRenderer.rect(x, z + thickness, thickness, size - 2f * thickness)
+ 990 |         shapeRenderer.rect(x + size - thickness, z + thickness, thickness, size - 2f * thickness)
+ 991 |     }
+ 992 | 
+ 993 |     private fun arrow(coord: GridCoord, facing: Direction) {
+ 994 |         val cx = coord.x + 0.5f
+ 995 |         val cz = coord.z + 0.5f
+ 996 |         val fx = facing.dx.toFloat()
+ 997 |         val fz = facing.dz.toFloat()
+ 998 |         shapeRenderer.triangle(
+ 999 |             cx + fx * 0.3f, cz + fz * 0.3f,
+1000 |             cx - fx * 0.1f - fz * 0.2f, cz - fz * 0.1f + fx * 0.2f,
+1001 |             cx - fx * 0.1f + fz * 0.2f, cz - fz * 0.1f - fx * 0.2f
+1002 |         )
+1003 |     }
+1004 | 
+1005 |     private fun tileColor(valid: Boolean) {
+1006 |         if (valid) shapeRenderer.setColor(0.1f, 0.8f, 0.45f, 0.35f)
+1007 |         else shapeRenderer.setColor(0.95f, 0.2f, 0.15f, 0.4f)
+1008 |     }
+1009 | 
+1010 |     private fun renderOverlays() {
+1011 |         val preview = ghost
+1012 |         val cursor = selectedTile
+1013 |         if (powerCoverageTiles.isEmpty() && preview == null && cursor == null && dragGhostPath.isEmpty()) return
+1014 | 
+1015 |         Gdx.gl.glEnable(GL20.GL_BLEND)
+1016 |         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+1017 |         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST)
+1018 |         Gdx.gl.glDepthFunc(GL20.GL_LEQUAL)
+1019 |         Gdx.gl.glDisable(GL20.GL_CULL_FACE)
+1020 |         shapeRenderer.projectionMatrix = cameraController.camera.combined
+1021 | 
+1022 |         if (powerCoverageTiles.isNotEmpty()) {
+1023 |             beginFloorLayer(0.025f)
+1024 |             for (tile in powerCoverageTiles) {
+1025 |                 shapeRenderer.setColor(0.1f, 0.65f, 0.95f, 0.18f)
+1026 |                 shapeRenderer.rect(tile.x.toFloat(), tile.z.toFloat(), 1f, 1f)
+1027 |                 shapeRenderer.setColor(0.05f, 0.5f, 0.85f, 0.55f)
+1028 |                 frame(tile.x.toFloat(), tile.z.toFloat(), 1f, 0.025f)
+1029 |             }
+1030 |             shapeRenderer.end()
+1031 |         }
+1032 | 
+1033 |         if (preview != null || dragGhostPath.isNotEmpty()) {
+1034 |             beginFloorLayer(0.04f)
+1035 |             if (preview != null) {
+1036 |                 tileColor(preview.valid)
+1037 |                 shapeRenderer.rect(preview.coord.x.toFloat(), preview.coord.z.toFloat(), 1f, 1f)
+1038 |             }
+1039 |             for ((coord, _) in dragGhostPath) {
+1040 |                 tileColor(isFree(coord))
+1041 |                 shapeRenderer.rect(coord.x.toFloat(), coord.z.toFloat(), 1f, 1f)
+1042 |             }
+1043 |             shapeRenderer.end()
+1044 | 
+1045 |             beginFloorLayer(0.18f)
+1046 |             shapeRenderer.setColor(1f, 1f, 1f, 0.9f)
+1047 |             if (preview != null) arrow(preview.coord, preview.facing)
+1048 |             for ((coord, facing) in dragGhostPath) arrow(coord, facing)
+1049 |             shapeRenderer.end()
+1050 |         }
+1051 | 
+1052 |         if (cursor != null) {
+1053 |             beginFloorLayer(0.06f)
+1054 |             val pulse = 0.7f + 0.3f * MathUtils.sin(time * 6f)
+1055 |             shapeRenderer.setColor(1f, 0.55f, 0.05f, pulse)
+1056 |             frame(cursor.x - 0.03f, cursor.z - 0.03f, 1.06f, 0.08f)
+1057 |             shapeRenderer.end()
+1058 |         }
+1059 | 
+1060 |         Gdx.gl.glDisable(GL20.GL_BLEND)
+1061 |         Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
+1062 |     }
+1063 | 
+1064 |     // ------------------------------------------------------------------ cleanup
+1065 | 
+1066 |     override fun dispose() {
+1067 |         for (v in machineVisuals.values) disposeMachineVisual(v)
+1068 |         machineVisuals.clear()
+1069 |         for (v in nodeVisuals.values) removeScene(v.scene)
+1070 |         nodeVisuals.clear()
+1071 |         floorScene?.let { removeScene(it) }
+1072 |         floorScene = null
+1073 |         floorOwnModel?.dispose()
+1074 |         floorOwnModel = null
+1075 | 
+1076 |         ghostInstances.clear()
+1077 |         itemInstances.clear()
+1078 | 
+1079 |         fx.dispose()
+1080 |         sceneManager.dispose()
+1081 |         sun.dispose()
+1082 |         diffuseCubemap?.dispose()
+1083 |         specularCubemap?.dispose()
+1084 |         brdfLut?.dispose()
+1085 |         plainBatch.dispose()
+1086 |         shapeRenderer.dispose()
+1087 |         realistic.dispose()
+1088 |         modelFactory.dispose()
+1089 |     }
+1090 | }
+
+================================================================================
+FILE: android/src/main/kotlin/com/factorysim/endfield/core/V4AssetManager.kt
+================================================================================
+   1 | package com.factorysim.endfield.core
+   2 | 
+   3 | import com.badlogic.gdx.Gdx
+   4 | import com.badlogic.gdx.assets.AssetLoaderParameters
+   5 | import com.badlogic.gdx.assets.AssetManager
+   6 | import com.badlogic.gdx.assets.loaders.TextureLoader
+   7 | import com.badlogic.gdx.audio.Music
+   8 | import com.badlogic.gdx.audio.Sound
+   9 | import com.badlogic.gdx.graphics.Texture
+  10 | import com.badlogic.gdx.utils.Disposable
+  11 | import net.mgsx.gltf.loaders.glb.GLBAssetLoader
+  12 | import net.mgsx.gltf.loaders.gltf.GLTFAssetLoader
+  13 | import net.mgsx.gltf.scene3d.scene.SceneAsset
+  14 | 
+  15 | private const val TAG = "V4Assets"
+  16 | private const val FRAME_BUDGET_MS = 8
+  17 | private const val MAX_ERROR_STREAK = 20
+  18 | 
+  19 | private const val DIR_MACHINES = "models/machines"
+  20 | private const val DIR_PROPS = "models/props"
+  21 | private const val DIR_TEXTURES = "textures"
+  22 | private const val DIR_AUDIO = "audio"
+  23 | 
+  24 | private val PROP_NAMES = arrayOf("andon_ground", "worker_human", "worker_robot")
+  25 | private val TEXTURE_NAMES = arrayOf("floor_albedo", "floor_normal", "floor_roughness")
+  26 | private val MUSIC_NAMES = arrayOf("ambient_factory", "machine_heavy", "machine_light")
+  27 | private val SOUND_NAMES = arrayOf("alarm_trip", "ui_build")
+  28 | 
+  29 | /**
+  30 |  * Pemuat aset V4 asinkron. Semua aset bersifat opsional: file yang hilang atau
+  31 |  * rusak dicatat lalu dilewati, dan getter mengembalikan null.
+  32 |  * Panggil seluruh method dari GL thread.
+  33 |  */
+  34 | class V4AssetManager : Disposable {
+  35 | 
+  36 |     private val manager = AssetManager()
+  37 |     private val missing = LinkedHashSet<String>()
+  38 |     private val failed = LinkedHashSet<String>()
+  39 |     private var queued = false
+  40 |     private var disposed = false
+  41 |     private var errorStreak = 0
+  42 | 
+  43 |     var isLoaded: Boolean = false
+  44 |         private set
+  45 | 
+  46 |     var progress: Float = 0f
+  47 |         private set
+  48 | 
+  49 |     val missingAssets: Set<String> get() = missing
+  50 |     val failedAssets: Set<String> get() = failed
+  51 | 
+  52 |     init {
+  53 |         manager.setLoader(SceneAsset::class.java, ".gltf", GLTFAssetLoader())
+  54 |         manager.setLoader(SceneAsset::class.java, ".glb", GLBAssetLoader())
+  55 |         manager.setErrorListener { asset, error ->
+  56 |             failed.add(asset.fileName)
+  57 |             Gdx.app?.error(TAG, "Gagal memuat ${asset.fileName}: ${error.message}")
+  58 |         }
+  59 |     }
+  60 | 
+  61 |     fun queueAll() {
+  62 |         if (queued || disposed) return
+  63 |         queued = true
+  64 | 
+  65 |         for (type in MachineType.values()) {
+  66 |             enqueue(machinePath(type), SceneAsset::class.java)
+  67 |         }
+  68 |         for (name in PROP_NAMES) {
+  69 |             enqueue("$DIR_PROPS/$name.glb", SceneAsset::class.java)
+  70 |         }
+  71 |         for (name in TEXTURE_NAMES) {
+  72 |             val params = TextureLoader.TextureParameter().apply {
+  73 |                 genMipMaps = true
+  74 |                 minFilter = Texture.TextureFilter.MipMapLinearLinear
+  75 |                 magFilter = Texture.TextureFilter.Linear
+  76 |                 wrapU = Texture.TextureWrap.Repeat
+  77 |                 wrapV = Texture.TextureWrap.Repeat
+  78 |             }
+  79 |             enqueue("$DIR_TEXTURES/$name.png", Texture::class.java, params)
+  80 |         }
+  81 |         for (name in MUSIC_NAMES) {
+  82 |             enqueue("$DIR_AUDIO/$name.wav", Music::class.java)
+  83 |         }
+  84 |         for (name in SOUND_NAMES) {
+  85 |             enqueue("$DIR_AUDIO/$name.wav", Sound::class.java)
+  86 |         }
+  87 | 
+  88 |         if (missing.isNotEmpty()) {
+  89 |             Gdx.app?.log(TAG, "Aset opsional tidak ada (${missing.size}): ${missing.joinToString()}")
+  90 |         }
+  91 |     }
+  92 | 
+  93 |     /** Memproses antrian dalam anggaran waktu per frame. True jika selesai. */
+  94 |     fun update(): Boolean {
+  95 |         if (disposed) return false
+  96 |         if (!queued) queueAll()
+  97 |         if (isLoaded) return true
+  98 | 
+  99 |         val done = try {
+ 100 |             val result = manager.update(FRAME_BUDGET_MS)
+ 101 |             errorStreak = 0
+ 102 |             result
+ 103 |         } catch (t: Throwable) {
+ 104 |             errorStreak++
+ 105 |             Gdx.app?.error(TAG, "Kesalahan saat memuat aset: ${t.message}")
+ 106 |             errorStreak >= MAX_ERROR_STREAK
+ 107 |         }
+ 108 | 
+ 109 |         if (done) {
+ 110 |             isLoaded = true
+ 111 |             progress = 1f
+ 112 |         } else {
+ 113 |             progress = maxOf(progress, manager.progress.coerceIn(0f, 0.999f))
+ 114 |         }
+ 115 |         return isLoaded
+ 116 |     }
+ 117 | 
+ 118 |     fun getMachineScene(type: MachineType): SceneAsset? =
+ 119 |         fetch(machinePath(type), SceneAsset::class.java)
+ 120 | 
+ 121 |     fun getPropScene(name: String): SceneAsset? =
+ 122 |         fetch(resolve(DIR_PROPS, name, ".glb"), SceneAsset::class.java)
+ 123 | 
+ 124 |     fun getTexture(path: String): Texture? =
+ 125 |         fetch(resolve(DIR_TEXTURES, path, ".png"), Texture::class.java)
+ 126 | 
+ 127 |     fun getSound(path: String): Sound? =
+ 128 |         fetch(resolve(DIR_AUDIO, path, ".wav"), Sound::class.java)
+ 129 | 
+ 130 |     fun getMusic(path: String): Music? =
+ 131 |         fetch(resolve(DIR_AUDIO, path, ".wav"), Music::class.java)
+ 132 | 
+ 133 |     private fun machinePath(type: MachineType): String {
+ 134 |         val fileName = if (type == MachineType.PACKAGING_MACHINE) "packager" else type.name.lowercase()
+ 135 |         return "$DIR_MACHINES/$fileName.glb"
+ 136 |     }
+ 137 | 
+ 138 |     private fun resolve(dir: String, name: String, ext: String): String {
+ 139 |         var path = name.removePrefix("assets/")
+ 140 |         if (!path.contains('/')) path = "$dir/$path"
+ 141 |         if (!path.substringAfterLast('/').contains('.')) path += ext
+ 142 |         return path
+ 143 |     }
+ 144 | 
+ 145 |     private fun <T : Any> enqueue(path: String, type: Class<T>, params: AssetLoaderParameters<T>? = null) {
+ 146 |         try {
+ 147 |             if (!Gdx.files.internal(path).exists()) {
+ 148 |                 missing.add(path)
+ 149 |                 return
+ 150 |             }
+ 151 |             manager.load(path, type, params)
+ 152 |         } catch (t: Throwable) {
+ 153 |             failed.add(path)
+ 154 |             Gdx.app?.error(TAG, "Gagal mengantrikan $path: ${t.message}")
+ 155 |         }
+ 156 |     }
+ 157 | 
+ 158 |     private fun <T : Any> fetch(path: String, type: Class<T>): T? {
+ 159 |         if (disposed || path in failed || path in missing) return null
+ 160 |         return try {
+ 161 |             if (manager.isLoaded(path)) manager.get(path, type) else null
+ 162 |         } catch (_: Throwable) {
+ 163 |             null
+ 164 |         }
+ 165 |     }
+ 166 | 
+ 167 |     override fun dispose() {
+ 168 |         if (disposed) return
+ 169 |         disposed = true
+ 170 |         isLoaded = false
+ 171 |         try {
+ 172 |             manager.dispose()
+ 173 |         } catch (t: Throwable) {
+ 174 |             Gdx.app?.error(TAG, "Kesalahan saat dispose: ${t.message}")
+ 175 |         }
+ 176 |     }
+ 177 | }
+
+================================================================================
+FILE: android/src/main/kotlin/com/factorysim/endfield/ui/FloatingModMenu.kt
+================================================================================
+   1 | package com.factorysim.endfield.ui
+   2 | 
+   3 | import com.badlogic.gdx.scenes.scene2d.Actor
+   4 | import com.badlogic.gdx.scenes.scene2d.InputEvent
+   5 | import com.badlogic.gdx.scenes.scene2d.InputListener
+   6 | import com.badlogic.gdx.scenes.scene2d.Stage
+   7 | import com.badlogic.gdx.scenes.scene2d.Touchable
+   8 | import com.badlogic.gdx.scenes.scene2d.ui.Label
+   9 | import com.badlogic.gdx.scenes.scene2d.ui.Skin
+  10 | import com.badlogic.gdx.scenes.scene2d.ui.Table
+  11 | import com.badlogic.gdx.scenes.scene2d.ui.TextButton
+  12 | import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener
+  13 | import com.badlogic.gdx.scenes.scene2d.utils.Drawable
+  14 | import com.badlogic.gdx.utils.Align
+  15 | import com.badlogic.gdx.utils.Disposable
+  16 | import com.factorysim.endfield.core.*
+  17 | import kotlin.math.abs
+  18 | 
+  19 | /** Draggable Liquid Glass [MOD] pill that opens the cheat panel. */
+  20 | class FloatingModMenu(
+  21 |     private val hostStage: Stage,
+  22 |     private val uiSkin: Skin
+  23 | ) : Disposable {
+  24 | 
+  25 |     private val speedSteps = floatArrayOf(1f, 2f, 5f, 10f)
+  26 |     private val speedLabels = arrayOf("1x", "2x", "5x", "10x")
+  27 | 
+  28 |     private var expanded = false
+  29 |     private var userMoved = false
+  30 | 
+  31 |     private val modPill = Table()
+  32 |     private val modLabel = Label("MOD", uiSkin, "ink")
+  33 |     private val panelRoot = Table()
+  34 | 
+  35 |     private val storageButton = toggleButton()
+  36 |     private val cycleButton = toggleButton()
+  37 |     private val powerButton = toggleButton()
+  38 |     private val speedButton = toggleButton()
+  39 |     private val jamButton = TextButton("Clear Belt Jams", uiSkin, "pill-peach")
+  40 | 
+  41 |     private val lavenderPill: Drawable = uiSkin.get("pill-lavender", Drawable::class.java)
+  42 |     private val sagePill: Drawable = uiSkin.get("pill-sage", Drawable::class.java)
+  43 | 
+  44 |     val isExpanded: Boolean
+  45 |         get() = expanded
+  46 | 
+  47 |     init {
+  48 |         modPill.background = lavenderPill
+  49 |         modPill.touchable = Touchable.enabled
+  50 |         modPill.add(modLabel).expand().center()
+  51 |         modPill.setSize(PILL_W, PILL_H)
+  52 |         modPill.addListener(DragListener())
+  53 | 
+  54 |         storageButton.addListener(onChange {
+  55 |             CheatFlags.unlimitedStorage = !CheatFlags.unlimitedStorage
+  56 |             refreshStates()
+  57 |         })
+  58 |         cycleButton.addListener(onChange {
+  59 |             CheatFlags.zeroCycleTime = !CheatFlags.zeroCycleTime
+  60 |             refreshStates()
+  61 |         })
+  62 |         powerButton.addListener(onChange {
+  63 |             CheatFlags.infinitePower = !CheatFlags.infinitePower
+  64 |             refreshStates()
+  65 |         })
+  66 |         speedButton.addListener(onChange {
+  67 |             cycleSpeed()
+  68 |             refreshStates()
+  69 |         })
+  70 |         jamButton.setProgrammaticChangeEvents(false)
+  71 |         jamButton.addListener(onChange {
+  72 |             CheatFlags.autoBalanceTrigger = true
+  73 |             jamButton.isChecked = false
+  74 |         })
+  75 | 
+  76 |         val title = Label("MENU MOD", uiSkin, "title")
+  77 |         title.setAlignment(Align.center)
+  78 | 
+  79 |         panelRoot.background = uiSkin.get("panel-strong", Drawable::class.java)
+  80 |         panelRoot.touchable = Touchable.enabled
+  81 |         panelRoot.add(title).width(BTN_W).padBottom(8f).row()
+  82 |         panelRoot.add(storageButton).size(BTN_W, BTN_H).padBottom(2f).row()
+  83 |         panelRoot.add(cycleButton).size(BTN_W, BTN_H).padBottom(2f).row()
+  84 |         panelRoot.add(powerButton).size(BTN_W, BTN_H).padBottom(2f).row()
+  85 |         panelRoot.add(speedButton).size(BTN_W, BTN_H).padBottom(2f).row()
+  86 |         panelRoot.add(jamButton).size(BTN_W, BTN_H)
+  87 |         panelRoot.addListener(object : InputListener() {
+  88 |             override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean = true
+  89 |         })
+  90 |         panelRoot.pack()
+  91 |         panelRoot.isVisible = false
+  92 | 
+  93 |         hostStage.addActor(panelRoot)
+  94 |         hostStage.addActor(modPill)
+  95 | 
+  96 |         anchorTopRight()
+  97 |         refreshStates()
+  98 |         syncPanel()
+  99 |     }
+ 100 | 
+ 101 |     private fun toggleButton(): TextButton {
+ 102 |         val button = TextButton("", uiSkin, "toggle")
+ 103 |         button.setProgrammaticChangeEvents(false)
+ 104 |         return button
+ 105 |     }
+ 106 | 
+ 107 |     private fun onChange(action: () -> Unit): ChangeListener = object : ChangeListener() {
+ 108 |         override fun changed(event: ChangeListener.ChangeEvent?, actor: Actor?) {
+ 109 |             action()
+ 110 |         }
+ 111 |     }
+ 112 | 
+ 113 |     private inner class DragListener : InputListener() {
+ 114 |         private var grabX = 0f
+ 115 |         private var grabY = 0f
+ 116 |         private var downStageX = 0f
+ 117 |         private var downStageY = 0f
+ 118 |         private var dragged = false
+ 119 | 
+ 120 |         override fun touchDown(event: InputEvent, x: Float, y: Float, pointer: Int, button: Int): Boolean {
+ 121 |             if (pointer != 0) return false
+ 122 |             grabX = x
+ 123 |             grabY = y
+ 124 |             downStageX = event.stageX
+ 125 |             downStageY = event.stageY
+ 126 |             dragged = false
+ 127 |             return true
+ 128 |         }
+ 129 | 
+ 130 |         override fun touchDragged(event: InputEvent, x: Float, y: Float, pointer: Int) {
+ 131 |             if (pointer != 0) return
+ 132 |             if (!dragged) {
+ 133 |                 if (abs(event.stageX - downStageX) < 14f && abs(event.stageY - downStageY) < 14f) return
+ 134 |                 dragged = true
+ 135 |             }
+ 136 |             modPill.moveBy(x - grabX, y - grabY)
+ 137 |             userMoved = true
+ 138 |             clampToStage()
+ 139 |             syncPanel()
+ 140 |         }
+ 141 | 
+ 142 |         override fun touchUp(event: InputEvent, x: Float, y: Float, pointer: Int, button: Int) {
+ 143 |             if (pointer == 0 && !dragged) setExpanded(!expanded)
+ 144 |         }
+ 145 |     }
+ 146 | 
+ 147 |     private fun cycleSpeed() {
+ 148 |         val current = CheatFlags.simSpeedMultiplier
+ 149 |         val index = speedSteps.indexOfFirst { abs(it - current) < 0.01f }
+ 150 |         CheatFlags.simSpeedMultiplier = speedSteps[(index + 1) % speedSteps.size]
+ 151 |     }
+ 152 | 
+ 153 |     private fun applyToggle(button: TextButton, name: String, on: Boolean) {
+ 154 |         button.setText(if (on) "$name [ON]" else "$name [OFF]")
+ 155 |         button.isChecked = on
+ 156 |     }
+ 157 | 
+ 158 |     private fun refreshStates() {
+ 159 |         applyToggle(storageButton, "Unlimited Storage", CheatFlags.unlimitedStorage)
+ 160 |         applyToggle(cycleButton, "Zero Cycle Time", CheatFlags.zeroCycleTime)
+ 161 |         applyToggle(powerButton, "Infinite Power", CheatFlags.infinitePower)
+ 162 | 
+ 163 |         val speed = CheatFlags.simSpeedMultiplier
+ 164 |         val index = speedSteps.indexOfFirst { abs(it - speed) < 0.01f }
+ 165 |         speedButton.setText(if (index >= 0) "Sim Speed [${speedLabels[index]}]" else "Sim Speed [custom]")
+ 166 |         speedButton.isChecked = speed > 1.001f
+ 167 | 
+ 168 |         modPill.background = if (expanded) sagePill else lavenderPill
+ 169 |     }
+ 170 | 
+ 171 |     fun setExpanded(value: Boolean) {
+ 172 |         expanded = value
+ 173 |         panelRoot.isVisible = value
+ 174 |         refreshStates()
+ 175 |         if (value) {
+ 176 |             panelRoot.toFront()
+ 177 |             modPill.toFront()
+ 178 |             syncPanel()
+ 179 |         }
+ 180 |     }
+ 181 | 
+ 182 |     private fun anchorTopRight() {
+ 183 |         val maxX = maxOf(0f, hostStage.width - SIDE_MARGIN - modPill.width)
+ 184 |         val y = maxOf(0f, hostStage.height - TOP_INSET - modPill.height)
+ 185 |         modPill.setPosition(maxX, y)
+ 186 |     }
+ 187 | 
+ 188 |     private fun clampToStage() {
+ 189 |         val maxX = maxOf(0f, hostStage.width - modPill.width)
+ 190 |         val maxY = maxOf(0f, hostStage.height - modPill.height)
+ 191 |         modPill.setPosition(modPill.x.coerceIn(0f, maxX), modPill.y.coerceIn(0f, maxY))
+ 192 |     }
+ 193 | 
+ 194 |     private fun syncPanel() {
+ 195 |         val maxX = maxOf(4f, hostStage.width - panelRoot.width - 4f)
+ 196 |         val px = modPill.x.coerceIn(4f, maxX)
+ 197 |         var py = modPill.y - panelRoot.height - 4f
+ 198 |         if (py < 4f) {
+ 199 |             val above = modPill.y + modPill.height + 4f
+ 200 |             val maxY = maxOf(4f, hostStage.height - panelRoot.height - 4f)
+ 201 |             py = above.coerceAtMost(maxY)
+ 202 |         }
+ 203 |         panelRoot.setPosition(px, py)
+ 204 |     }
+ 205 | 
+ 206 |     fun resize(width: Int, height: Int) {
+ 207 |         if (userMoved) clampToStage() else anchorTopRight()
+ 208 |         syncPanel()
+ 209 |     }
+ 210 | 
+ 211 |     override fun dispose() {
+ 212 |         panelRoot.remove()
+ 213 |         modPill.remove()
+ 214 |     }
+ 215 | 
+ 216 |     private companion object {
+ 217 |         const val PILL_W = 112f
+ 218 |         const val PILL_H = 64f
+ 219 |         const val BTN_W = 340f
+ 220 |         const val BTN_H = 64f
+ 221 |         const val SIDE_MARGIN = 8f
+ 222 |         const val TOP_INSET = 84f
+ 223 |     }
+ 224 | }
+
+================================================================================
+FILE: android/src/main/kotlin/com/factorysim/endfield/FactoryGameMain.kt
+================================================================================
+   1 | package com.factorysim.endfield
+   2 | 
+   3 | import com.badlogic.gdx.ApplicationAdapter
+   4 | import com.badlogic.gdx.Gdx
+   5 | import com.badlogic.gdx.InputMultiplexer
+   6 | import com.badlogic.gdx.graphics.Color
+   7 | import com.badlogic.gdx.graphics.GL20
+   8 | import com.badlogic.gdx.graphics.Pixmap
+   9 | import com.badlogic.gdx.graphics.Texture
+  10 | import com.badlogic.gdx.graphics.g2d.BitmapFont
+  11 | import com.badlogic.gdx.graphics.g2d.GlyphLayout
+  12 | import com.badlogic.gdx.graphics.g2d.SpriteBatch
+  13 | import com.badlogic.gdx.graphics.glutils.FrameBuffer
+  14 | import com.badlogic.gdx.graphics.glutils.ShapeRenderer
+  15 | import com.badlogic.gdx.math.MathUtils
+  16 | import com.badlogic.gdx.scenes.scene2d.Stage
+  17 | import com.badlogic.gdx.scenes.scene2d.ui.Skin
+  18 | import com.badlogic.gdx.utils.viewport.ExtendViewport
+  19 | import com.factorysim.endfield.audio.*
+  20 | import com.factorysim.endfield.core.*
+  21 | import com.factorysim.endfield.world.*
+  22 | import com.factorysim.endfield.logistics.*
+  23 | import com.factorysim.endfield.machines.*
+  24 | import com.factorysim.endfield.render.*
+  25 | import com.factorysim.endfield.ui.*
+  26 | import kotlin.math.max
+  27 | import kotlin.math.min
+  28 | import kotlin.math.roundToInt
+  29 | 
+  30 | class FactoryGameMain : ApplicationAdapter() {
+  31 | 
+  32 |     private lateinit var grid: FactoryGrid
+  33 |     private lateinit var powerGridManager: PowerGridManager
+  34 |     private lateinit var logisticsManager: LogisticsManager
+  35 |     private lateinit var productionProcessor: ProductionProcessor
+  36 |     private lateinit var simulationEngine: SimulationEngine
+  37 |     private lateinit var cameraController: IsometricCameraController
+  38 |     private lateinit var skin: Skin
+  39 |     private lateinit var stage: Stage
+  40 |     private var worldBuffer: FrameBuffer? = null
+  41 |     private var worldCompositeBatch: SpriteBatch? = null
+  42 | 
+  43 |     // V4 modules (created after the asset loading screen finishes)
+  44 |     private lateinit var v4Assets: V4AssetManager
+  45 |     private lateinit var worldRenderer: V4PbrWorldRenderer
+  46 |     private lateinit var hud: V4TacticalHud
+  47 |     private lateinit var actionOverlay: FloatingActionOverlay
+  48 |     private lateinit var inspectorPanel: MachineInspectorPanel
+  49 |     private lateinit var modMenu: FloatingModMenu
+  50 | 
+  51 |     // V3 modules
+  52 |     private lateinit var workforceSystem: WorkforceMaintenanceSystem
+  53 |     private lateinit var qualitySystem: QualityWastePowerSystem
+  54 |     private lateinit var environmentRenderer: V3EnvironmentAndHeatmapRenderer
+  55 |     private lateinit var audioEngine: FactoryAudioEngine
+  56 |     private lateinit var analyticsPanel: AnalyticsVsmPanel
+  57 | 
+  58 |     // Loading screen resources
+  59 |     private lateinit var loadingViewport: ExtendViewport
+  60 |     private lateinit var loadingShapes: ShapeRenderer
+  61 |     private lateinit var loadingBatch: SpriteBatch
+  62 |     private lateinit var loadingFont: BitmapFont
+  63 |     private val loadingLayout = GlyphLayout()
+  64 |     private var loadingTimeSec = 0f
+  65 |     private var loadingHoldSec = 0f
+  66 |     private var displayProgress = 0f
+  67 |     private var assetsDone = false
+  68 |     private var assetLoadFailed = false
+  69 | 
+  70 |     /** True once V4 assets are loaded and the renderer, HUD and panels exist. */
+  71 |     private var ready = false
+  72 |     private var lastWidth = 0
+  73 |     private var lastHeight = 0
+  74 | 
+  75 |     private val rawMaterials = listOf(MaterialId.RAW_ORE, MaterialId.RAW_SILICON, MaterialId.RAW_POLYMER, MaterialId.RAW_COAL)
+  76 | 
+  77 |     /** Empty tile that currently shows a build preview. */
+  78 |     private var pendingCoord: GridCoord? = null
+  79 | 
+  80 |     /** Occupied tile that currently shows the edit pill. */
+  81 |     private var editCoord: GridCoord? = null
+  82 | 
+  83 |     /** False after a failed load, so that pause() does not overwrite the unreadable save. */
+  84 |     private var autosaveAllowed = true
+  85 | 
+  86 |     private var renderTimeSec = 0f
+  87 |     private var stateTimerSec = 0f
+  88 | 
+  89 |     /** Belt item ids that already went through the Six Sigma roll. */
+  90 |     private val inspectedItemIds = HashSet<Long>()
+  91 | 
+  92 |     private class MachineSnapshot(
+  93 |         val machine: MachineEntity,
+  94 |         val progress: Float,
+  95 |         val crafting: Boolean,
+  96 |         val inputTotal: Int,
+  97 |         val multiplier: Float,
+  98 |         val halted: Boolean,
+  99 |         val recipe: Recipe?,
+ 100 |         val stashedInput: Map<MaterialId, Int>?
+ 101 |     )
+ 102 | 
+ 103 |     override fun create() {
+ 104 |         V3RuntimeState.resetAll()
+ 105 |         lastWidth = Gdx.graphics.width
+ 106 |         lastHeight = Gdx.graphics.height
+ 107 | 
+ 108 |         grid = FactoryGrid()
+ 109 |         loadOrSeedFactory()
+ 110 | 
+ 111 |         powerGridManager = PowerGridManager(grid)
+ 112 |         logisticsManager = LogisticsManager(grid)
+ 113 |         productionProcessor = ProductionProcessor(grid)
+ 114 |         simulationEngine = SimulationEngine(grid, powerGridManager, logisticsManager, productionProcessor)
+ 115 | 
+ 116 |         workforceSystem = WorkforceMaintenanceSystem(grid)
+ 117 |         qualitySystem = QualityWastePowerSystem(grid)
+ 118 | 
+ 119 |         cameraController = IsometricCameraController()
+ 120 |         cameraController.attachGrid(grid)
+ 121 |         cameraController.onTileTapped = { coord -> handleWorldTap(coord) }
+ 122 |         cameraController.onDragPathUpdated = { path -> handleDragUpdated(path) }
+ 123 |         cameraController.onDragPathCommitted = { path -> handleDragCommitted(path) }
+ 124 | 
+ 125 |         stage = Stage(ExtendViewport(1280f, 720f))
+ 126 |         skin = HudSkinFactory.create()
+ 127 | 
+ 128 |         initLoadingScreen()
+ 129 | 
+ 130 |         // Start streaming the real binary assets; the loading screen runs until update() finishes.
+ 131 |         v4Assets = V4AssetManager()
+ 132 |         try {
+ 133 |             v4Assets.queueAll()
+ 134 |         } catch (t: Throwable) {
+ 135 |             Gdx.app.error(TAG, "Antrean aset V4 gagal, memakai model prosedural", t)
+ 136 |             assetLoadFailed = true
+ 137 |             assetsDone = true
+ 138 |         }
+ 139 | 
+ 140 |         // No gameplay input until the world is ready.
+ 141 |         Gdx.input.inputProcessor = null
+ 142 |     }
+ 143 | 
+ 144 |     /** Builds the renderer, audio, HUD and panels once V4 assets are available. */
+ 145 |     private fun finishInitialization() {
+ 146 |         worldRenderer = V4PbrWorldRenderer(cameraController, v4Assets)
+ 147 |         environmentRenderer = V3EnvironmentAndHeatmapRenderer(cameraController)
+ 148 |         audioEngine = FactoryAudioEngine(v4Assets)
+ 149 |         worldCompositeBatch = SpriteBatch()
+ 150 |         resizeWorldBuffer(lastWidth, lastHeight)
+ 151 | 
+ 152 |         hud = V4TacticalHud(
+ 153 |             uiSkin = skin,
+ 154 |             hostStage = stage,
+ 155 |             modelFactory = worldRenderer.modelFactory,
+ 156 |             statusProvider = {
+ 157 |                 FactoryStatus(
+ 158 |                     generatedKw = simulationEngine.totalPowerGeneratedKw,
+ 159 |                     consumedKw = simulationEngine.totalPowerConsumedKw,
+ 160 |                     batteryPercent = simulationEngine.batteryChargePercent,
+ 161 |                     globalOeePercent = simulationEngine.globalOee,
+ 162 |                     itemsPerMinute = simulationEngine.totalThroughputPerMin
+ 163 |                 )
+ 164 |             }
+ 165 |         )
+ 166 |         hud.onBuildSelectionChanged = { type ->
+ 167 |             cameraController.isConveyorDragMode =
+ 168 |                 type == MachineType.CONVEYOR || type == MachineType.FAST_CONVEYOR
+ 169 |             clearTileFocus()
+ 170 |             worldRenderer.dragGhostPath = emptyList()
+ 171 |         }
+ 172 | 
+ 173 |         actionOverlay = FloatingActionOverlay(skin, stage, cameraController)
+ 174 |         actionOverlay.onRotate = { onPillRotate() }
+ 175 |         actionOverlay.onBuild = { onPillBuild() }
+ 176 |         actionOverlay.onCancel = { clearTileFocus() }
+ 177 |         actionOverlay.onInfo = { onPillInfo() }
+ 178 |         actionOverlay.onDelete = { onPillDelete() }
+ 179 | 
+ 180 |         inspectorPanel = MachineInspectorPanel(skin) {
+ 181 |             clearTileFocus()
+ 182 |         }
+ 183 | 
+ 184 |         analyticsPanel = AnalyticsVsmPanel(skin)
+ 185 |         qualitySystem.onMinuteSample = { sample -> analyticsPanel.recordMinuteSample(sample) }
+ 186 |         wireHud()
+ 187 | 
+ 188 |         hud.attachTo(stage)
+ 189 |         if (hud.stage == null) stage.addActor(hud)
+ 190 |         stage.addActor(actionOverlay)
+ 191 |         stage.addActor(inspectorPanel)
+ 192 |         stage.addActor(analyticsPanel)
+ 193 | 
+ 194 |         modMenu = FloatingModMenu(stage, skin)
+ 195 | 
+ 196 |         // Every production machine (seeded, loaded or templated) gets a default operator.
+ 197 |         ensureWorkers()
+ 198 | 
+ 199 |         Gdx.input.inputProcessor = InputMultiplexer(stage, cameraController)
+ 200 | 
+ 201 |         if (lastWidth > 0 && lastHeight > 0) {
+ 202 |             worldRenderer.resize(lastWidth, lastHeight)
+ 203 |             modMenu.resize(lastWidth, lastHeight)
+ 204 |         }
+ 205 |         ready = true
+ 206 |     }
+ 207 | 
+ 208 |     // ------------------------------------------------------------------ loading screen
+ 209 | 
+ 210 |     private fun initLoadingScreen() {
+ 211 |         loadingViewport = ExtendViewport(1280f, 720f)
+ 212 |         loadingViewport.update(max(lastWidth, 1), max(lastHeight, 1), true)
+ 213 |         loadingShapes = ShapeRenderer()
+ 214 |         loadingBatch = SpriteBatch()
+ 215 |         loadingFont = BitmapFont()
+ 216 |         loadingFont.region.texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+ 217 |     }
+ 218 | 
+ 219 |     private fun renderLoading(delta: Float) {
+ 220 |         loadingTimeSec += delta
+ 221 | 
+ 222 |         if (!assetsDone) {
+ 223 |             assetsDone = try {
+ 224 |                 v4Assets.update()
+ 225 |             } catch (t: Throwable) {
+ 226 |                 Gdx.app.error(TAG, "Pemuatan aset V4 gagal, lanjut dengan aset yang tersedia", t)
+ 227 |                 assetLoadFailed = true
+ 228 |                 true
+ 229 |             }
+ 230 |         }
+ 231 | 
+ 232 |         val target = if (assetsDone) 1f else v4Assets.progress.coerceIn(0f, 1f)
+ 233 |         displayProgress = max(displayProgress, displayProgress + (target - displayProgress) * min(1f, delta * 6f))
+ 234 |         if (assetsDone && displayProgress > 0.995f) displayProgress = 1f
+ 235 | 
+ 236 |         Gdx.gl.glClearColor(0.045f, 0.06f, 0.075f, 1f)
+ 237 |         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT)
+ 238 |         Gdx.gl.glEnable(GL20.GL_BLEND)
+ 239 |         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+ 240 | 
+ 241 |         loadingViewport.apply()
+ 242 |         val w = loadingViewport.worldWidth
+ 243 |         val h = loadingViewport.worldHeight
+ 244 |         val proj = loadingViewport.camera.combined
+ 245 | 
+ 246 |         val barW = min(w * 0.62f, 720f)
+ 247 |         val barH = 14f
+ 248 |         val barX = (w - barW) / 2f
+ 249 |         val barY = h * 0.42f
+ 250 |         val fillW = barW * displayProgress
+ 251 | 
+ 252 |         loadingShapes.projectionMatrix = proj
+ 253 | 
+ 254 |         // Faint blueprint grid.
+ 255 |         loadingShapes.begin(ShapeRenderer.ShapeType.Line)
+ 256 |         loadingShapes.setColor(0.16f, 0.22f, 0.27f, 0.35f)
+ 257 |         var gx = 0f
+ 258 |         while (gx <= w) {
+ 259 |             loadingShapes.line(gx, 0f, gx, h)
+ 260 |             gx += GRID_SPACING
+ 261 |         }
+ 262 |         var gy = 0f
+ 263 |         while (gy <= h) {
+ 264 |             loadingShapes.line(0f, gy, w, gy)
+ 265 |             gy += GRID_SPACING
+ 266 |         }
+ 267 |         // Bar frame and corner ticks.
+ 268 |         loadingShapes.setColor(0.35f, 0.47f, 0.55f, 0.9f)
+ 269 |         loadingShapes.rect(barX - 4f, barY - 4f, barW + 8f, barH + 8f)
+ 270 |         loadingShapes.setColor(0.98f, 0.70f, 0.18f, 0.95f)
+ 271 |         loadingShapes.line(barX - 14f, barY + barH + 14f, barX + 26f, barY + barH + 14f)
+ 272 |         loadingShapes.line(barX - 14f, barY + barH + 14f, barX - 14f, barY + barH - 8f)
+ 273 |         loadingShapes.line(barX + barW + 14f, barY - 14f, barX + barW - 26f, barY - 14f)
+ 274 |         loadingShapes.line(barX + barW + 14f, barY - 14f, barX + barW + 14f, barY + 8f)
+ 275 |         loadingShapes.end()
+ 276 | 
+ 277 |         loadingShapes.begin(ShapeRenderer.ShapeType.Filled)
+ 278 |         loadingShapes.setColor(0.08f, 0.11f, 0.14f, 1f)
+ 279 |         loadingShapes.rect(barX, barY, barW, barH)
+ 280 |         loadingShapes.setColor(0.98f, 0.70f, 0.18f, 1f)
+ 281 |         loadingShapes.rect(barX, barY, fillW, barH)
+ 282 |         if (displayProgress < 1f) {
+ 283 |             val pulse = 0.65f + 0.35f * MathUtils.sin(loadingTimeSec * 6f)
+ 284 |             val head = min(18f, fillW)
+ 285 |             loadingShapes.setColor(1f, 0.92f, 0.62f, pulse)
+ 286 |             loadingShapes.rect(barX + fillW - head, barY, head, barH)
+ 287 |         }
+ 288 |         // Segment separators give the bar a tactical, gauge-like look.
+ 289 |         loadingShapes.setColor(0.045f, 0.06f, 0.075f, 1f)
+ 290 |         for (i in 1 until BAR_SEGMENTS) {
+ 291 |             loadingShapes.rect(barX + barW * i / BAR_SEGMENTS - 1f, barY, 2f, barH)
+ 292 |         }
+ 293 |         loadingShapes.end()
+ 294 | 
+ 295 |         val percent = (displayProgress * 100f).toInt().coerceIn(0, 100)
+ 296 |         val status = when {
+ 297 |             assetLoadFailed -> "Sebagian aset gagal dimuat, memakai model prosedural"
+ 298 |             displayProgress < 0.35f -> "Memuat model 3D mesin dan properti"
+ 299 |             displayProgress < 0.80f -> "Memuat tekstur PBR lantai"
+ 300 |             displayProgress < 1f -> "Memuat audio pabrik"
+ 301 |             else -> "Aset siap, memulai simulasi"
+ 302 |         }
+ 303 |         val tip = LOADING_TIPS[((loadingTimeSec / 2.5f).toInt()) % LOADING_TIPS.size]
+ 304 | 
+ 305 |         loadingBatch.projectionMatrix = proj
+ 306 |         loadingBatch.begin()
+ 307 | 
+ 308 |         loadingFont.data.setScale(2.4f)
+ 309 |         loadingFont.setColor(0.93f, 0.96f, 0.98f, 1f)
+ 310 |         loadingLayout.setText(loadingFont, "FACTORY SIM ENDFIELD")
+ 311 |         loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY + 150f)
+ 312 | 
+ 313 |         loadingFont.data.setScale(1.15f)
+ 314 |         loadingFont.setColor(0.98f, 0.70f, 0.18f, 1f)
+ 315 |         loadingLayout.setText(loadingFont, "V4 PBR TACTICAL EDITION")
+ 316 |         loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY + 112f)
+ 317 | 
+ 318 |         loadingFont.data.setScale(1.1f)
+ 319 |         if (assetLoadFailed) loadingFont.setColor(1f, 0.55f, 0.25f, 1f)
+ 320 |         else loadingFont.setColor(0.70f, 0.80f, 0.86f, 1f)
+ 321 |         loadingFont.draw(loadingBatch, status, barX, barY + barH + 34f)
+ 322 | 
+ 323 |         loadingFont.setColor(0.93f, 0.96f, 0.98f, 1f)
+ 324 |         val percentText = "$percent%"
+ 325 |         loadingLayout.setText(loadingFont, percentText)
+ 326 |         loadingFont.draw(loadingBatch, loadingLayout, barX + barW - loadingLayout.width, barY + barH + 34f)
+ 327 | 
+ 328 |         loadingFont.data.setScale(0.95f)
+ 329 |         loadingFont.setColor(0.52f, 0.62f, 0.69f, 1f)
+ 330 |         loadingLayout.setText(loadingFont, tip)
+ 331 |         loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY - 34f)
+ 332 | 
+ 333 |         loadingBatch.end()
+ 334 |     }
+ 335 | 
+ 336 |     // ------------------------------------------------------------------ V3 wiring
+ 337 | 
+ 338 |     private fun loadOrSeedFactory() {
+ 339 |         if (LayoutSaveAndTemplates.hasSavedLayout()) {
+ 340 |             if (LayoutSaveAndTemplates.loadLayout(grid)) return
+ 341 |             autosaveAllowed = false
+ 342 |             grid.clearAll()
+ 343 |         }
+ 344 |         grid.seedStarterFactory()
+ 345 |     }
+ 346 | 
+ 347 |     private fun wireHud() {
+ 348 |         hud.onModeChanged = { mode ->
+ 349 |             V3RuntimeState.gameMode = mode
+ 350 |             if (mode == GameMode.EASY) qualitySystem.resetGridTrip()
+ 351 |             hud.showToast("Mode: ${mode.label}")
+ 352 |         }
+ 353 |         hud.onSaveRequested = {
+ 354 |             val saved = LayoutSaveAndTemplates.saveLayout(grid)
+ 355 |             if (saved) autosaveAllowed = true
+ 356 |             hud.showToast(if (saved) "Layout tersimpan" else "Gagal menyimpan layout")
+ 357 |         }
+ 358 |         hud.onResetConfirmed = {
+ 359 |             clearTileFocus()
+ 360 |             LayoutSaveAndTemplates.resetToEmptyGround(grid)
+ 361 |             resetRuntimeKeepingSettings()
+ 362 |             hud.showToast("Lahan dikosongkan")
+ 363 |         }
+ 364 |         hud.onTemplateSelected = { templateId, clearFirst ->
+ 365 |             clearTileFocus()
+ 366 |             if (clearFirst) resetRuntimeKeepingSettings()
+ 367 |             val placed = LayoutSaveAndTemplates.applyTemplate(grid, templateId, clearFirst = clearFirst)
+ 368 |             if (placed > 0) {
+ 369 |                 ensureWorkers()
+ 370 |                 audioEngine.playBuildSfx()
+ 371 |                 triggerSurge()
+ 372 |                 hud.showToast("${templateId.title}: $placed bangunan dipasang")
+ 373 |             } else {
+ 374 |                 hud.showToast("${templateId.title}: tidak ada kotak yang bisa dipakai")
+ 375 |             }
+ 376 |         }
+ 377 |         hud.onToggleHeatmap = { enabled -> V3RuntimeState.heatmapEnabled = enabled }
+ 378 |         hud.onOpenAnalytics = {
+ 379 |             clearTileFocus()
+ 380 |             analyticsPanel.show()
+ 381 |             analyticsPanel.toFront()
+ 382 |         }
+ 383 |         hud.onToggleWorkerType = { coord ->
+ 384 |             val machine = grid.getCell(coord)?.machine
+ 385 |             if (machine != null && isProcessor(machine.type)) {
+ 386 |                 val next =
+ 387 |                     if (workforceSystem.getWorker(coord).type == WorkerType.HUMAN) WorkerType.ROBOT
+ 388 |                     else WorkerType.HUMAN
+ 389 |                 workforceSystem.assignWorker(coord, next)
+ 390 |                 hud.showToast("Pekerja: ${next.label}")
+ 391 |             } else if (machine != null) {
+ 392 |                 hud.showToast("Hanya mesin produksi yang memiliki pekerja")
+ 393 |             }
+ 394 |         }
+ 395 |         hud.onRepairMachine = { coord ->
+ 396 |             val power = V3RuntimeState.powerV3
+ 397 |             if (power.isTripped && power.tripCooldownSec <= 0f) qualitySystem.resetGridTrip()
+ 398 |             workforceSystem.triggerManualRepair(coord)
+ 399 |             hud.showToast("Perbaikan manual dimulai")
+ 400 |         }
+ 401 |     }
+ 402 | 
+ 403 |     /** Gives every production machine without a worker a default human operator. */
+ 404 |     private fun ensureWorkers() {
+ 405 |         for (machine in grid.getAllMachines()) {
+ 406 |             if (isProcessor(machine.type) && !V3RuntimeState.workers.containsKey(machine.coord)) {
+ 407 |                 workforceSystem.assignWorker(machine.coord, WorkerType.HUMAN)
+ 408 |             }
+ 409 |         }
+ 410 |     }
+ 411 | 
+ 412 |     private fun resetRuntimeKeepingSettings() {
+ 413 |         val mode = V3RuntimeState.gameMode
+ 414 |         val heatmap = V3RuntimeState.heatmapEnabled
+ 415 |         val sfx = V3RuntimeState.audioSfxEnabled
+ 416 |         val bgm = V3RuntimeState.audioBgmEnabled
+ 417 |         val volume = V3RuntimeState.masterVolume
+ 418 |         V3RuntimeState.resetAll()
+ 419 |         V3RuntimeState.gameMode = mode
+ 420 |         V3RuntimeState.heatmapEnabled = heatmap
+ 421 |         V3RuntimeState.audioSfxEnabled = sfx
+ 422 |         V3RuntimeState.audioBgmEnabled = bgm
+ 423 |         V3RuntimeState.masterVolume = volume
+ 424 | 
+ 425 |         inspectedItemIds.clear()
+ 426 |     }
+ 427 | 
+ 428 |     private fun forgetTile(coord: GridCoord) {
+ 429 |         V3RuntimeState.workers.remove(coord)
+ 430 |         V3RuntimeState.wasteByCoord.remove(coord)
+ 431 |         V3RuntimeState.andonByCoord.remove(coord)
+ 432 |     }
+ 433 | 
+ 434 |     private fun triggerSurge() {
+ 435 |         if (V3RuntimeState.gameMode != GameMode.EASY) qualitySystem.triggerInrushSurge()
+ 436 |     }
+ 437 | 
+ 438 |     // ------------------------------------------------------------------ V3 simulation hooks
+ 439 | 
+ 440 |     /** Feeds the engine at most one fixed step per call, so V3 effects can wrap every step. */
+ 441 |     private fun runSimulation(delta: Float, speed: Float) {
+ 442 |         if (speed <= 0f) {
+ 443 |             simulationEngine.update(delta)
+ 444 |             return
+ 445 |         }
+ 446 |         val maxSlice = SimulationEngine.FIXED_STEP / speed
+ 447 |         var remaining = delta
+ 448 |         var guard = 0
+ 449 |         while (remaining > 1.0e-6f && guard < MAX_SLICES) {
+ 450 |             val slice = min(remaining, maxSlice)
+ 451 |             routeDefectsAtQc()
+ 452 |             val snapshots = grid.getAllMachines().map { prepareMachine(it) }
+ 453 |             simulationEngine.update(slice)
+ 454 |             snapshots.forEach { finishMachine(it) }
+ 455 |             rollNewBeltItems()
+ 456 |             remaining -= slice
+ 457 |             guard++
+ 458 |         }
+ 459 |     }
+ 460 | 
+ 461 |     private fun isHalted(machine: MachineEntity): Boolean {
+ 462 |         if (!isProcessor(machine.type)) return false
+ 463 |         if (V3RuntimeState.effectiveCycleMultiplier(machine.coord).isInfinite()) return true
+ 464 |         return isGridDown() && machine.type.powerKw > 0f
+ 465 |     }
+ 466 | 
+ 467 |     private fun isGridDown(): Boolean {
+ 468 |         val power = V3RuntimeState.powerV3
+ 469 |         return !CheatFlags.infinitePower && power.isTripped && power.tripCooldownSec > 0f
+ 470 |     }
+ 471 | 
+ 472 |     private fun isProcessor(type: MachineType): Boolean =
+ 473 |         type == MachineType.QC_STATION || type == MachineType.INCINERATOR ||
+ 474 |             RecipeRegistry.getRecipesFor(type).isNotEmpty()
+ 475 | 
+ 476 |     private fun prepareMachine(machine: MachineEntity): MachineSnapshot {
+ 477 |         val halted = isHalted(machine)
+ 478 |         val multiplier =
+ 479 |             if (isProcessor(machine.type)) V3RuntimeState.effectiveCycleMultiplier(machine.coord) else 1f
+ 480 |         val usesBufferOnly =
+ 481 |             machine.type == MachineType.QC_STATION || machine.type == MachineType.INCINERATOR
+ 482 |         val snapshot = MachineSnapshot(
+ 483 |             machine = machine,
+ 484 |             progress = machine.craftProgressSec,
+ 485 |             crafting = machine.isCrafting,
+ 486 |             inputTotal = machine.inputTotal(),
+ 487 |             multiplier = multiplier,
+ 488 |             halted = halted,
+ 489 |             recipe = machine.activeRecipe,
+ 490 |             stashedInput = if (halted && usesBufferOnly) HashMap(machine.inputBuffer) else null
+ 491 |         )
+ 492 |         if (halted) {
+ 493 |             if (usesBufferOnly) {
+ 494 |                 machine.inputBuffer.clear()
+ 495 |                 machine.isCrafting = false
+ 496 |             } else {
+ 497 |                 machine.activeRecipe = null
+ 498 |             }
+ 499 |         }
+ 500 |         return snapshot
+ 501 |     }
+ 502 | 
+ 503 |     private fun finishMachine(s: MachineSnapshot) {
+ 504 |         val machine = s.machine
+ 505 |         if (s.halted) {
+ 506 |             val stash = s.stashedInput
+ 507 |             if (stash != null) {
+ 508 |                 for ((material, qty) in stash) {
+ 509 |                     machine.inputBuffer[material] = (machine.inputBuffer[material] ?: 0) + qty
+ 510 |                 }
+ 511 |                 machine.isCrafting = s.crafting
+ 512 |                 machine.craftProgressSec = s.progress
+ 513 |             } else {
+ 514 |                 machine.activeRecipe = s.recipe
+ 515 |             }
+ 516 |             val m = machine.metrics
+ 517 |             m.status = BottleneckStatus.BOTTLENECK_RED
+ 518 |             m.diagnosis =
+ 519 |                 if (isGridDown()) "Jaringan listrik trip: tunggu pendinginan."
+ 520 |                 else "Mesin rusak: lakukan perbaikan manual."
+ 521 |             return
+ 522 |         }
+ 523 | 
+ 524 |         // Worker slowdown: shrink the progress gained during this step.
+ 525 |         if (s.multiplier > 1f && machine.isCrafting) {
+ 526 |             if (!s.crafting) {
+ 527 |                 machine.craftProgressSec /= s.multiplier
+ 528 |             } else if (machine.craftProgressSec >= s.progress) {
+ 529 |                 machine.craftProgressSec = s.progress + (machine.craftProgressSec - s.progress) / s.multiplier
+ 530 |             }
+ 531 |         }
+ 532 | 
+ 533 |         val completed =
+ 534 |             (s.crafting && (!machine.isCrafting || machine.craftProgressSec < s.progress)) ||
+ 535 |                 (!s.crafting && !machine.isCrafting && machine.inputTotal() < s.inputTotal)
+ 536 |         if (completed && RecipeRegistry.getRecipesFor(machine.type).isNotEmpty()) {
+ 537 |             qualitySystem.registerMachineWaste(machine.coord, SOLID_WASTE_PER_CYCLE, LIQUID_WASTE_PER_CYCLE)
+ 538 |         }
+ 539 |     }
+ 540 | 
+ 541 |     private fun rollNewBeltItems() {
+ 542 |         val qcOutputs = grid.getAllMachines()
+ 543 |             .filter { it.type == MachineType.QC_STATION }
+ 544 |             .map { it.coord.step(it.facing) }
+ 545 |             .toHashSet()
+ 546 |         for (node in grid.getAllLogistics()) {
+ 547 |             for (item in node.itemsOnBelt) {
+ 548 |                 if (item.material.tier <= 1 || !inspectedItemIds.add(item.id)) continue
+ 549 |                 // Items leaving a QC station have already passed inspection.
+ 550 |                 if (node.coord in qcOutputs) continue
+ 551 |                 rollItem(node.coord, item.id.toInt())
+ 552 |             }
+ 553 |         }
+ 554 |     }
+ 555 | 
+ 556 |     private fun rollItem(coord: GridCoord, itemId: Int) {
+ 557 |         val countedBefore = V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems
+ 558 |         val defective = qualitySystem.rollSixSigmaDefect(coord, itemId)
+ 559 |         if (defective) V3RuntimeState.defectItemIds.add(itemId)
+ 560 |         // Count here only if the quality system did not already count this roll.
+ 561 |         if (V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems == countedBefore) {
+ 562 |             if (defective) V3RuntimeState.totalDefectItems++ else V3RuntimeState.totalGoodItems++
+ 563 |         }
+ 564 |     }
+ 565 | 
+ 566 |     /** A working QC station pulls defective items off its feeder belt and sends them to reject. */
+ 567 |     private fun routeDefectsAtQc() {
+ 568 |         for (node in grid.getAllLogistics()) {
+ 569 |             val qc = node.targetMachine ?: continue
+ 570 |             if (qc.type != MachineType.QC_STATION || isHalted(qc)) continue
+ 571 |             if (!CheatFlags.infinitePower && !qc.hasPowerConnection) continue
+ 572 |             val head = node.itemsOnBelt.firstOrNull() ?: continue
+ 573 |             if (head.progress < QC_INTERCEPT_PROGRESS) continue
+ 574 |             if (!V3RuntimeState.defectItemIds.remove(head.id.toInt())) continue
+ 575 | 
+ 576 |             node.itemsOnBelt.removeAt(0)
+ 577 |             node.itemsTransferredCount++
+ 578 |             // An adjacent incinerator takes the reject; without one (or when full) it is scrapped.
+ 579 |             Direction.values()
+ 580 |                 .mapNotNull { grid.getCell(qc.coord.step(it))?.machine }
+ 581 |                 .firstOrNull { it.type == MachineType.INCINERATOR }
+ 582 |                 ?.tryAcceptInput(head.material)
+ 583 |         }
+ 584 |     }
+ 585 | 
+ 586 |     private fun refreshRuntimeState(delta: Float) {
+ 587 |         stateTimerSec += delta
+ 588 |         if (stateTimerSec < STATE_REFRESH_SEC) return
+ 589 |         stateTimerSec = 0f
+ 590 | 
+ 591 |         var bottlenecks = 0
+ 592 |         for (machine in grid.getAllMachines()) {
+ 593 |             // New production machines always get an operator so the 3D worker shows up at once.
+ 594 |             if (isProcessor(machine.type) && !V3RuntimeState.workers.containsKey(machine.coord)) {
+ 595 |                 workforceSystem.assignWorker(machine.coord, WorkerType.HUMAN)
+ 596 |             }
+ 597 |             V3RuntimeState.andonByCoord[machine.coord] = workforceSystem.resolveAndonState(machine.coord)
+ 598 |             if (machine.metrics.status == BottleneckStatus.BOTTLENECK_RED) bottlenecks++
+ 599 |         }
+ 600 |         V3RuntimeState.andonByCoord.keys.retainAll { grid.getCell(it)?.machine != null }
+ 601 |         V3RuntimeState.activeBottleneckCount = bottlenecks
+ 602 | 
+ 603 |         val liveIds = HashSet<Long>()
+ 604 |         for (node in grid.getAllLogistics()) {
+ 605 |             for (item in node.itemsOnBelt) liveIds.add(item.id)
+ 606 |         }
+ 607 |         inspectedItemIds.retainAll(liveIds)
+ 608 |         val liveShortIds = liveIds.mapTo(HashSet<Int>()) { it.toInt() }
+ 609 |         V3RuntimeState.defectItemIds.retainAll(liveShortIds)
+ 610 |     }
+ 611 | 
+ 612 |     // ------------------------------------------------------------------ world interaction
+ 613 | 
+ 614 |     private fun handleWorldTap(coord: GridCoord) {
+ 615 |         if (!ready) return
+ 616 |         hud.dismissGuide()
+ 617 |         val cell = grid.getCell(coord) ?: return
+ 618 |         val occupied = cell.machine != null || cell.logistics != null
+ 619 |         val buildType = hud.selectedBuildType
+ 620 |         when {
+ 621 |             occupied -> showEditMode(coord)
+ 622 |             buildType != null -> showPreviewMode(coord, buildType)
+ 623 |             else -> clearTileFocus()
+ 624 |         }
+ 625 |     }
+ 626 | 
+ 627 |     private fun showPreviewMode(coord: GridCoord, type: MachineType) {
+ 628 |         if (inspectorPanel.isOpen) inspectorPanel.hide()
+ 629 |         editCoord = null
+ 630 |         pendingCoord = coord
+ 631 |         worldRenderer.dragGhostPath = emptyList()
+ 632 |         worldRenderer.powerCoverageTiles = emptyList()
+ 633 |         worldRenderer.selectedTile = coord
+ 634 |         worldRenderer.ghost = GhostPreview(type, coord, hud.currentBuildDirection, grid.canPlace(coord))
+ 635 |         actionOverlay.showPreview(coord, anchorHeightFor(type))
+ 636 |         hud.updateSelectedTile(coord, false)
+ 637 |     }
+ 638 | 
+ 639 |     private fun showEditMode(coord: GridCoord) {
+ 640 |         if (inspectorPanel.isOpen) inspectorPanel.hide()
+ 641 |         pendingCoord = null
+ 642 |         editCoord = coord
+ 643 |         worldRenderer.ghost = null
+ 644 |         worldRenderer.dragGhostPath = emptyList()
+ 645 |         worldRenderer.selectedTile = coord
+ 646 |         updatePowerOverlay(coord)
+ 647 |         actionOverlay.showEdit(coord, anchorHeightAt(coord))
+ 648 |         hud.updateSelectedTile(coord, true)
+ 649 |     }
+ 650 | 
+ 651 |     private fun clearTileFocus() {
+ 652 |         if (!ready) return
+ 653 |         if (inspectorPanel.isOpen) inspectorPanel.hide()
+ 654 |         pendingCoord = null
+ 655 |         editCoord = null
+ 656 |         worldRenderer.ghost = null
+ 657 |         worldRenderer.selectedTile = null
+ 658 |         worldRenderer.powerCoverageTiles = emptyList()
+ 659 |         actionOverlay.hide()
+ 660 |         hud.updateSelectedTile(null, false)
+ 661 |     }
+ 662 | 
+ 663 |     private fun onPillRotate() {
+ 664 |         val pending = pendingCoord
+ 665 |         val edit = editCoord
+ 666 |         if (pending != null) {
+ 667 |             val type = hud.selectedBuildType ?: return
+ 668 |             val next = hud.currentBuildDirection.nextClockwise()
+ 669 |             hud.currentBuildDirection = next
+ 670 |             worldRenderer.ghost = GhostPreview(type, pending, next, grid.canPlace(pending))
+ 671 |         } else if (edit != null) {
+ 672 |             grid.rotateBuilding(edit)
+ 673 |         }
+ 674 |     }
+ 675 | 
+ 676 |     private fun onPillBuild() {
+ 677 |         val coord = pendingCoord ?: return
+ 678 |         val type = hud.selectedBuildType ?: return
+ 679 |         if (grid.placeBuilding(coord, type, hud.currentBuildDirection)) {
+ 680 |             forgetTile(coord)
+ 681 |             // Default operator so the 3D worker appears next to the new machine immediately.
+ 682 |             if (isProcessor(type) && grid.getCell(coord)?.machine != null) {
+ 683 |                 workforceSystem.assignWorker(coord, WorkerType.HUMAN)
+ 684 |             }
+ 685 |             audioEngine.playBuildSfx()
+ 686 |             if (type.powerKw > 0f) triggerSurge()
+ 687 |         }
+ 688 |         pendingCoord = null
+ 689 |         worldRenderer.ghost = null
+ 690 |         worldRenderer.selectedTile = null
+ 691 |         actionOverlay.hide()
+ 692 |         hud.updateSelectedTile(null, false)
+ 693 |         updatePowerOverlay(coord)
+ 694 |     }
+ 695 | 
+ 696 |     private fun onPillInfo() {
+ 697 |         val coord = editCoord ?: return
+ 698 |         actionOverlay.hide()
+ 699 |         openInspectorFor(coord)
+ 700 |     }
+ 701 | 
+ 702 |     private fun onPillDelete() {
+ 703 |         val coord = editCoord ?: return
+ 704 |         if (inspectorPanel.isOpen) inspectorPanel.hide()
+ 705 |         if (grid.removeBuilding(coord)) forgetTile(coord)
+ 706 |         clearTileFocus()
+ 707 |     }
+ 708 | 
+ 709 |     // ------------------------------------------------------------------ conveyor finger drag
+ 710 | 
+ 711 |     private fun beltTypeOrNull(): MachineType? {
+ 712 |         val type = hud.selectedBuildType
+ 713 |         return if (type == MachineType.CONVEYOR || type == MachineType.FAST_CONVEYOR) type else null
+ 714 |     }
+ 715 | 
+ 716 |     private fun handleDragUpdated(path: List<GridCoord>) {
+ 717 |         if (!ready) return
+ 718 |         val type = beltTypeOrNull()
+ 719 |         if (type == null || path.isEmpty()) {
+ 720 |             worldRenderer.dragGhostPath = emptyList()
+ 721 |             if (pendingCoord == null) worldRenderer.ghost = null
+ 722 |             return
+ 723 |         }
+ 724 |         val directed = directedPath(path)
+ 725 |         worldRenderer.dragGhostPath = directed
+ 726 |         if (path.size >= 2) {
+ 727 |             if (pendingCoord != null || editCoord != null) clearTileFocus()
+ 728 |             // The renderer picks the express belt model for the drag preview from the ghost type.
+ 729 |             worldRenderer.ghost =
+ 730 |                 if (type == MachineType.FAST_CONVEYOR) GhostPreview(type, directed[0].first, directed[0].second, true)
+ 731 |                 else null
+ 732 |         } else if (pendingCoord == null) {
+ 733 |             worldRenderer.ghost = null
+ 734 |         }
+ 735 |     }
+ 736 | 
+ 737 |     private fun handleDragCommitted(path: List<GridCoord>) {
+ 738 |         if (!ready) return
+ 739 |         worldRenderer.dragGhostPath = emptyList()
+ 740 |         val type = beltTypeOrNull()
+ 741 |         if (type == null || path.isEmpty()) {
+ 742 |             if (pendingCoord == null) worldRenderer.ghost = null
+ 743 |             return
+ 744 |         }
+ 745 |         if (path.size == 1) {
+ 746 |             handleWorldTap(path[0])
+ 747 |             return
+ 748 |         }
+ 749 |         clearTileFocus()
+ 750 |         grid.placeConveyorPath(path, type)
+ 751 |         audioEngine.playBuildSfx()
+ 752 |     }
+ 753 | 
+ 754 |     private fun directedPath(path: List<GridCoord>): List<Pair<GridCoord, Direction>> {
+ 755 |         val result = ArrayList<Pair<GridCoord, Direction>>(path.size)
+ 756 |         var travel = hud.currentBuildDirection
+ 757 |         for (i in path.indices) {
+ 758 |             if (i + 1 < path.size) travel = directionBetween(path[i], path[i + 1], travel)
+ 759 |             result.add(Pair(path[i], travel))
+ 760 |         }
+ 761 |         return result
+ 762 |     }
+ 763 | 
+ 764 |     private fun directionBetween(from: GridCoord, to: GridCoord, fallback: Direction): Direction {
+ 765 |         val dx = to.x - from.x
+ 766 |         val dz = to.z - from.z
+ 767 |         return when {
+ 768 |             dx > 0 -> Direction.EAST
+ 769 |             dx < 0 -> Direction.WEST
+ 770 |             dz > 0 -> Direction.SOUTH
+ 771 |             dz < 0 -> Direction.NORTH
+ 772 |             else -> fallback
+ 773 |         }
+ 774 |     }
+ 775 | 
+ 776 |     // ------------------------------------------------------------------ helpers
+ 777 | 
+ 778 |     private fun anchorHeightFor(type: MachineType): Float =
+ 779 |         worldRenderer.modelFactory.getMachineHeight(type) + 0.2f
+ 780 | 
+ 781 |     private fun anchorHeightAt(coord: GridCoord): Float {
+ 782 |         val cell = grid.getCell(coord)
+ 783 |         val type = cell?.machine?.type ?: cell?.logistics?.type ?: return 1f
+ 784 |         return anchorHeightFor(type)
+ 785 |     }
+ 786 | 
+ 787 |     private fun updatePowerOverlay(coord: GridCoord) {
+ 788 |         val cell = grid.getCell(coord)
+ 789 |         val type = cell?.machine?.type ?: cell?.logistics?.type
+ 790 |         val radius = when (type) {
+ 791 |             MachineType.SUBSTATION -> 9
+ 792 |             MachineType.POWER_GENERATOR, MachineType.SOLAR_ARRAY, MachineType.POWER_POLE -> 5
+ 793 |             else -> 0
+ 794 |         }
+ 795 |         if (radius > 0) {
+ 796 |             val tiles = ArrayList<GridCoord>()
+ 797 |             for (x in (coord.x - radius)..(coord.x + radius)) {
+ 798 |                 for (z in (coord.z - radius)..(coord.z + radius)) {
+ 799 |                     val c = GridCoord(x, z)
+ 800 |                     if (grid.isValid(c)) tiles.add(c)
+ 801 |                 }
+ 802 |             }
+ 803 |             worldRenderer.powerCoverageTiles = tiles
+ 804 |         } else {
+ 805 |             worldRenderer.powerCoverageTiles = emptyList()
+ 806 |         }
+ 807 |     }
+ 808 | 
+ 809 |     private fun openInspectorFor(coord: GridCoord) {
+ 810 |         val cell = grid.getCell(coord) ?: return
+ 811 |         val machine = cell.machine
+ 812 |         val node = cell.logistics
+ 813 | 
+ 814 |         if (machine != null) {
+ 815 |             inspectorPanel.show(
+ 816 |                 provider = {
+ 817 |                     if (grid.getCell(coord)?.machine !== machine) {
+ 818 |                         null
+ 819 |                     } else {
+ 820 |                         val m = machine.metrics
+ 821 |                         val recipeName = machine.activeRecipe?.output?.displayName ?: "Utilitas"
+ 822 |                         InspectorSnapshot(
+ 823 |                             machineName = "${machine.type.displayName} ($recipeName)",
+ 824 |                             coord = coord,
+ 825 |                             status = toInspectorStatus(m.status),
+ 826 |                             standardCycleSeconds = m.standardCycleTime,
+ 827 |                             actualCycleSeconds = m.actualCycleTime,
+ 828 |                             motionTransferSeconds = null,
+ 829 |                             utilizationPercent = m.utilizationRate,
+ 830 |                             oeePercent = m.oeeScore,
+ 831 |                             switchAction = if (RecipeRegistry.getRecipesFor(machine.type).size > 1) {
+ 832 |                                 InspectorSwitch.RECIPE
+ 833 |                             } else {
+ 834 |                                 InspectorSwitch.NONE
+ 835 |                             },
+ 836 |                             diagnosis = m.diagnosis
+ 837 |                         )
+ 838 |                     }
+ 839 |                 },
+ 840 |                 onSwitch = { machine.cycleNextRecipe() }
+ 841 |             )
+ 842 |         } else if (node != null) {
+ 843 |             inspectorPanel.show(
+ 844 |                 provider = {
+ 845 |                     if (grid.getCell(coord)?.logistics !== node) {
+ 846 |                         null
+ 847 |                     } else {
+ 848 |                         val m = node.metrics
+ 849 |                         val label = if (node.type == MachineType.STORAGE_IN) {
+ 850 |                             "${node.type.displayName} [${node.selectedSourceMaterial.displayName}]"
+ 851 |                         } else {
+ 852 |                             "${node.type.displayName} (Barang: ${node.itemsTransferredCount})"
+ 853 |                         }
+ 854 |                         InspectorSnapshot(
+ 855 |                             machineName = label,
+ 856 |                             coord = coord,
+ 857 |                             status = toInspectorStatus(m.status),
+ 858 |                             standardCycleSeconds = m.standardCycleTime,
+ 859 |                             actualCycleSeconds = m.actualCycleTime,
+ 860 |                             motionTransferSeconds = m.transferTimeSec,
+ 861 |                             utilizationPercent = m.utilizationRate,
+ 862 |                             oeePercent = m.oeeScore,
+ 863 |                             switchAction = if (node.type == MachineType.STORAGE_IN) {
+ 864 |                                 InspectorSwitch.RAW_MATERIAL
+ 865 |                             } else {
+ 866 |                                 InspectorSwitch.NONE
+ 867 |                             },
+ 868 |                             diagnosis = m.diagnosis
+ 869 |                         )
+ 870 |                     }
+ 871 |                 },
+ 872 |                 onSwitch = {
+ 873 |                     if (node.type == MachineType.STORAGE_IN) {
+ 874 |                         val nextIdx = (rawMaterials.indexOf(node.selectedSourceMaterial) + 1) % rawMaterials.size
+ 875 |                         node.selectedSourceMaterial = rawMaterials[nextIdx]
+ 876 |                     }
+ 877 |                 }
+ 878 |             )
+ 879 |         } else {
+ 880 |             inspectorPanel.hide()
+ 881 |         }
+ 882 |     }
+ 883 | 
+ 884 |     private fun toInspectorStatus(status: BottleneckStatus): InspectorStatus = when (status) {
+ 885 |         BottleneckStatus.BALANCED_GREEN -> InspectorStatus.BALANCED_GREEN
+ 886 |         BottleneckStatus.STARVED_YELLOW -> InspectorStatus.STARVED_YELLOW
+ 887 |         BottleneckStatus.BOTTLENECK_RED -> InspectorStatus.BOTTLENECK_RED
+ 888 |         BottleneckStatus.NO_POWER_GRAY -> InspectorStatus.NO_POWER_GRAY
+ 889 |     }
+ 890 | 
+ 891 |     // ------------------------------------------------------------------ lifecycle
+ 892 | 
+ 893 |     override fun resize(width: Int, height: Int) {
+ 894 |         if (width <= 0 || height <= 0) return
+ 895 |         lastWidth = width
+ 896 |         lastHeight = height
+ 897 |         loadingViewport.update(width, height, true)
+ 898 |         stage.viewport.update(width, height, true)
+ 899 |         cameraController.resize(width, height)
+ 900 |         if (ready) {
+ 901 |             worldRenderer.resize(width, height)
+ 902 |             modMenu.resize(width, height)
+ 903 |             resizeWorldBuffer(width, height)
+ 904 |         }
+ 905 |     }
+ 906 | 
+ 907 |     private fun resizeWorldBuffer(width: Int, height: Int) {
+ 908 |         if (width <= 0 || height <= 0) return
+ 909 |         val bufferWidth = (width * WORLD_RENDER_SCALE).roundToInt().coerceAtLeast(1)
+ 910 |         val bufferHeight = (height * WORLD_RENDER_SCALE).roundToInt().coerceAtLeast(1)
+ 911 |         if (worldBuffer?.width == bufferWidth && worldBuffer?.height == bufferHeight) return
+ 912 |         worldBuffer?.dispose()
+ 913 |         worldBuffer = FrameBuffer(Pixmap.Format.RGBA8888, bufferWidth, bufferHeight, true).also {
+ 914 |             it.colorBufferTexture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+ 915 |         }
+ 916 |     }
+ 917 | 
+ 918 |     override fun render() {
+ 919 |         val delta = Gdx.graphics.deltaTime.coerceAtMost(0.1f)
+ 920 | 
+ 921 |         if (!ready) {
+ 922 |             renderLoading(delta)
+ 923 |             if (assetsDone && displayProgress >= 1f) {
+ 924 |                 loadingHoldSec += delta
+ 925 |                 // Hold the full bar for a moment, then build the V4 world.
+ 926 |                 if (loadingHoldSec >= LOADING_HOLD_SEC) finishInitialization()
+ 927 |             }
+ 928 |             return
+ 929 |         }
+ 930 | 
+ 931 |         val speed = CheatFlags.simSpeedMultiplier.coerceAtLeast(0f)
+ 932 |         val simDelta = delta * speed
+ 933 |         renderTimeSec += delta
+ 934 | 
+ 935 |         // 1. V3 systems
+ 936 |         workforceSystem.update(simDelta)
+ 937 |         qualitySystem.update(
+ 938 |             simDelta,
+ 939 |             simulationEngine.totalPowerGeneratedKw,
+ 940 |             simulationEngine.totalPowerConsumedKw
+ 941 |         )
+ 942 | 
+ 943 |         // 2. Simulation with worker, waste and Six Sigma effects
+ 944 |         runSimulation(delta, speed)
+ 945 |         refreshRuntimeState(delta)
+ 946 | 
+ 947 |         // Render the world at reduced resolution; the Stage and HUD remain native-resolution.
+ 948 |         val buffer = worldBuffer
+ 949 |         if (buffer != null) {
+ 950 |             buffer.begin()
+ 951 |             Gdx.gl.glViewport(0, 0, buffer.width, buffer.height)
+ 952 |             worldRenderer.render(
+ 953 |                 delta, grid.getAllMachines(), grid.getAllLogistics(), renderTimeSec,
+ 954 |                 buffer.width, buffer.height
+ 955 |             )
+ 956 |             environmentRenderer.updateAndRender(delta, cameraController.camera, grid)
+ 957 |             buffer.end()
+ 958 | 
+ 959 |             Gdx.gl.glViewport(0, 0, Gdx.graphics.backBufferWidth, Gdx.graphics.backBufferHeight)
+ 960 |             Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
+ 961 |             Gdx.gl.glDepthMask(true)
+ 962 |             worldCompositeBatch?.let { batch ->
+ 963 |                 batch.projectionMatrix.setToOrtho2D(
+ 964 |                     0f, 0f, Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()
+ 965 |                 )
+ 966 |                 batch.begin()
+ 967 |                 batch.draw(
+ 968 |                     buffer.colorBufferTexture, 0f, 0f,
+ 969 |                     Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat(),
+ 970 |                     0f, 1f, 1f, 0f
+ 971 |                 )
+ 972 |                 batch.end()
+ 973 |             }
+ 974 |         }
+ 975 | 
+ 976 |         // 4. Audio
+ 977 |         audioEngine.update(delta, cameraController.camera.position, grid)
+ 978 | 
+ 979 |         // 5. Off-screen 3D preview must be drawn before the stage batch begins.
+ 980 |         hud.renderPreview(delta)
+ 981 | 
+ 982 |         stage.act(delta)
+ 983 |         stage.draw()
+ 984 |     }
+ 985 | 
+ 986 |     override fun pause() {
+ 987 |         if (ready && autosaveAllowed) LayoutSaveAndTemplates.saveLayout(grid)
+ 988 |     }
+ 989 | 
+ 990 |     override fun dispose() {
+ 991 |         Gdx.input.inputProcessor = null
+ 992 |         if (ready) {
+ 993 |             audioEngine.dispose()
+ 994 |             modMenu.dispose()
+ 995 |             environmentRenderer.dispose()
+ 996 |             worldRenderer.dispose()
+ 997 |         }
+ 998 |         worldBuffer?.dispose()
+ 999 |         worldCompositeBatch?.dispose()
+1000 |         v4Assets.dispose()
+1001 |         loadingShapes.dispose()
+1002 |         loadingBatch.dispose()
+1003 |         loadingFont.dispose()
+1004 |         stage.dispose()
+1005 |         skin.dispose()
+1006 |     }
+1007 | 
+1008 |     private companion object {
+1009 |         const val TAG = "FactoryGameMain"
+1010 |         const val MAX_SLICES = 240
+1011 |         const val STATE_REFRESH_SEC = 0.2f
+1012 |         const val QC_INTERCEPT_PROGRESS = 0.75f
+1013 |         const val SOLID_WASTE_PER_CYCLE = 0.5f
+1014 |         const val LIQUID_WASTE_PER_CYCLE = 0.25f
+1015 |         const val WORLD_RENDER_SCALE = 0.8f
+1016 |         const val LOADING_HOLD_SEC = 0.2f
+1017 |         const val GRID_SPACING = 64f
+1018 |         const val BAR_SEGMENTS = 20
+1019 |         val LOADING_TIPS = listOf(
+1020 |             "Seimbangkan beban lini produksi untuk menaikkan OEE.",
+1021 |             "Pekerja Robotik tidak lelah, tetapi bisa mengalami kerusakan.",
+1022 |             "Stasiun QC memisahkan produk cacat sebelum mencapai gudang.",
+1023 |             "Pasang pembangkit listrik sebelum menambah mesin baru.",
+1024 |             "Aktifkan heatmap untuk menemukan titik kemacetan."
+1025 |         )
+1026 |     }
+1027 | }

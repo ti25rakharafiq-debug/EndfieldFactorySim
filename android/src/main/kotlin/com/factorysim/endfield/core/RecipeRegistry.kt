@@ -4,26 +4,26 @@ object RecipeRegistry {
 
     val allRecipes: List<Recipe> = listOf(
         Recipe("crush_ore", MachineType.CRUSHER,
-            mapOf(MaterialId.RAW_ORE to 1), MaterialId.CRUSHED_ORE, 1, 2.0f),
+            mapOf(MaterialId.RAW_ORE to 1), MaterialId.CRUSHED_ORE, 1, 4.4f),
         Recipe("smelt_steel", MachineType.SMELTER,
-            mapOf(MaterialId.CRUSHED_ORE to 2, MaterialId.RAW_COAL to 1), MaterialId.INGOT_STEEL, 1, 4.0f),
+            mapOf(MaterialId.CRUSHED_ORE to 2, MaterialId.RAW_COAL to 1), MaterialId.INGOT_STEEL, 1, 8.8f),
         Recipe("smelt_wafer", MachineType.SMELTER,
-            mapOf(MaterialId.RAW_SILICON to 2), MaterialId.WAFER_SILICON, 1, 4.0f),
+            mapOf(MaterialId.RAW_SILICON to 2), MaterialId.WAFER_SILICON, 1, 8.8f),
         Recipe("mold_resin", MachineType.MOLDING_MACHINE,
-            mapOf(MaterialId.RAW_POLYMER to 2), MaterialId.RESIN_MOLD, 1, 3.0f),
+            mapOf(MaterialId.RAW_POLYMER to 2), MaterialId.RESIN_MOLD, 1, 6.6f),
         Recipe("mix_solvent", MachineType.CHEMICAL_MIXER,
-            mapOf(MaterialId.RAW_COAL to 1, MaterialId.RAW_POLYMER to 1), MaterialId.CHEMICAL_SOLVENT, 1, 3.5f),
+            mapOf(MaterialId.RAW_COAL to 1, MaterialId.RAW_POLYMER to 1), MaterialId.CHEMICAL_SOLVENT, 1, 7.7f),
         Recipe("assemble_circuit", MachineType.ASSEMBLER,
-            mapOf(MaterialId.WAFER_SILICON to 1, MaterialId.RESIN_MOLD to 1), MaterialId.CIRCUIT_BOARD, 1, 5.0f),
+            mapOf(MaterialId.WAFER_SILICON to 1, MaterialId.RESIN_MOLD to 1), MaterialId.CIRCUIT_BOARD, 1, 11.0f),
         Recipe("assemble_servo", MachineType.ASSEMBLER,
-            mapOf(MaterialId.INGOT_STEEL to 2, MaterialId.CIRCUIT_BOARD to 1), MaterialId.SERVO_UNIT, 1, 6.0f),
+            mapOf(MaterialId.INGOT_STEEL to 2, MaterialId.CIRCUIT_BOARD to 1), MaterialId.SERVO_UNIT, 1, 13.2f),
         Recipe("assemble_battery", MachineType.ASSEMBLER,
-            mapOf(MaterialId.INGOT_STEEL to 1, MaterialId.CHEMICAL_SOLVENT to 2), MaterialId.BATTERY_CELL, 1, 5.5f),
+            mapOf(MaterialId.INGOT_STEEL to 1, MaterialId.CHEMICAL_SOLVENT to 2), MaterialId.BATTERY_CELL, 1, 12.1f),
         Recipe("assemble_core", MachineType.ASSEMBLER,
             mapOf(MaterialId.SERVO_UNIT to 1, MaterialId.BATTERY_CELL to 1, MaterialId.CIRCUIT_BOARD to 1),
-            MaterialId.ENDFIELD_CORE, 1, 8.0f),
+            MaterialId.ENDFIELD_CORE, 1, 17.6f),
         Recipe("pack_crate", MachineType.PACKAGING_MACHINE,
-            mapOf(MaterialId.ENDFIELD_CORE to 1, MaterialId.RESIN_MOLD to 1), MaterialId.PACKAGED_CRATE, 1, 3.0f)
+            mapOf(MaterialId.ENDFIELD_CORE to 1, MaterialId.RESIN_MOLD to 1), MaterialId.PACKAGED_CRATE, 1, 6.6f)
     )
 
     private val byIdMap: Map<String, Recipe> = allRecipes.associateBy { it.id }

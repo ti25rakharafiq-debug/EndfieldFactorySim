@@ -54,77 +54,77 @@ enum class MachineType(
     val usageGuide: String
 ) {
     STORAGE_IN(
-        "Gudang Masuk", MachineCategory.LOGISTICS, 0f, 1.0f, true,
+        "Gudang Masuk", MachineCategory.LOGISTICS, 0f, 2.2f, true,
         "Sumber bahan mentah. Mengeluarkan bahan terus-menerus ke jalur.",
         "Pilih bahan mentah, lalu pasang konveyor di sisi depan (arah panah). Mode multi output mengirim ke semua sisi yang tersambung dan bergantian jenis bahan."
     ),
     CONVEYOR(
-        "Konveyor", MachineCategory.LOGISTICS, 1f, 0.67f, true,
+        "Konveyor", MachineCategory.LOGISTICS, 1f, 1.47f, true,
         "Sabuk berjalan biasa untuk memindahkan barang antar kotak.",
         "Letakkan berurutan dan arahkan panah menuju tujuan. Barang masuk dari belakang atau samping, lalu keluar di depan."
     ),
     FAST_CONVEYOR(
-        "Konveyor Ekspres", MachineCategory.LOGISTICS, 3f, 0.31f, true,
+        "Konveyor Ekspres", MachineCategory.LOGISTICS, 3f, 0.69f, true,
         "Sabuk cepat, sekitar dua kali lipat kecepatan konveyor biasa.",
         "Pasang seperti konveyor biasa. Gunakan di jalur utama yang sering macet atau jaraknya jauh."
     ),
     SPLITTER(
-        "Pembagi Jalur", MachineCategory.LOGISTICS, 1f, 0.67f, true,
+        "Pembagi Jalur", MachineCategory.LOGISTICS, 1f, 1.47f, true,
         "Membagi satu jalur masuk menjadi tiga jalur keluar secara bergiliran.",
         "Masukkan barang dari belakang. Sambungkan konveyor keluar di depan, kiri, atau kanan. Sisi yang penuh atau kosong akan dilewati."
     ),
     MERGER(
-        "Penggabung Jalur", MachineCategory.LOGISTICS, 1f, 0.67f, true,
+        "Penggabung Jalur", MachineCategory.LOGISTICS, 1f, 1.47f, true,
         "Menyatukan beberapa jalur masuk menjadi satu jalur keluar.",
         "Arahkan konveyor masuk dari belakang, kiri, atau kanan. Pasang satu konveyor keluar di depan."
     ),
     UNDERGROUND_BELT(
-        "Sabuk Bawah Tanah", MachineCategory.LOGISTICS, 2f, 0.67f, true,
+        "Sabuk Bawah Tanah", MachineCategory.LOGISTICS, 2f, 1.47f, true,
         "Terowongan untuk melewati jalur atau mesin lain.",
         "Pasang pintu masuk dan pintu keluar dengan arah panah yang sama, jarak maksimal 4 kotak. Barang melompat dari pintu masuk ke pintu keluar."
     ),
     STORAGE_OUT(
-        "Gudang Keluar", MachineCategory.LOGISTICS, 0f, 1.0f, true,
+        "Gudang Keluar", MachineCategory.LOGISTICS, 0f, 2.2f, true,
         "Tempat akhir untuk menampung barang jadi.",
         "Arahkan konveyor menuju gudang ini dari sisi mana saja. Jumlah barang yang masuk dihitung sebagai hasil pabrik."
     ),
     CRUSHER(
-        "Penghancur", MachineCategory.PRODUCTION, 30f, 2.0f, false,
+        "Penghancur", MachineCategory.PRODUCTION, 30f, 4.4f, false,
         "Menghancurkan bijih mentah menjadi bijih hancur.",
         "Sambungkan konveyor berisi Bijih Mentah ke sisi masuk, lalu pasang konveyor keluar menuju Peleburan."
     ),
     SMELTER(
-        "Peleburan", MachineCategory.PRODUCTION, 60f, 4.0f, false,
+        "Peleburan", MachineCategory.PRODUCTION, 60f, 8.8f, false,
         "Melebur bahan menjadi Batang Baja atau Wafer Silikon.",
         "Masukkan Bijih Hancur dan Batu Bara untuk baja, atau Silikon Mentah untuk wafer. Ambil hasilnya lewat konveyor keluar."
     ),
     MOLDING_MACHINE(
-        "Mesin Cetak", MachineCategory.PRODUCTION, 40f, 3.0f, false,
+        "Mesin Cetak", MachineCategory.PRODUCTION, 40f, 6.6f, false,
         "Mencetak polimer menjadi Cetakan Resin.",
         "Beri pasokan Polimer Mentah lewat konveyor masuk, lalu kirim hasilnya ke Perakit atau Pengemas."
     ),
     CHEMICAL_MIXER(
-        "Pencampur Kimia", MachineCategory.PRODUCTION, 45f, 3.5f, false,
+        "Pencampur Kimia", MachineCategory.PRODUCTION, 45f, 7.7f, false,
         "Mencampur batu bara dan polimer menjadi Pelarut Kimia.",
         "Butuh dua pasokan: Batu Bara dan Polimer Mentah. Pelarut yang keluar dipakai untuk membuat Sel Baterai."
     ),
     ASSEMBLER(
-        "Perakit", MachineCategory.PRODUCTION, 75f, 5.0f, false,
+        "Perakit", MachineCategory.PRODUCTION, 75f, 11.0f, false,
         "Merakit beberapa komponen menjadi barang tingkat tinggi.",
         "Pilih resep, masukkan semua komponen yang diminta (gabungkan jalur bila perlu), lalu sambungkan konveyor keluar."
     ),
     PACKAGING_MACHINE(
-        "Pengemas", MachineCategory.PRODUCTION, 35f, 3.0f, false,
+        "Pengemas", MachineCategory.PRODUCTION, 35f, 6.6f, false,
         "Mengemas Inti Endfield menjadi Peti Kemasan.",
         "Masukkan Inti Endfield dan Cetakan Resin, lalu arahkan konveyor keluar ke Gudang Keluar."
     ),
     QC_STATION(
-        "Stasiun Kendali Mutu", MachineCategory.PRODUCTION, 20f, 1.5f, false,
+        "Stasiun Kendali Mutu", MachineCategory.PRODUCTION, 20f, 3.3f, false,
         "Memeriksa mutu barang sebelum dikirim.",
         "Pasang di antara mesin terakhir dan Gudang Keluar: konveyor masuk di satu sisi, konveyor keluar di sisi depan."
     ),
     INCINERATOR(
-        "Insinerator", MachineCategory.PRODUCTION, 25f, 1.0f, false,
+        "Insinerator", MachineCategory.PRODUCTION, 25f, 2.2f, false,
         "Membakar barang berlebih agar jalur tidak macet.",
         "Arahkan kelebihan barang ke sini, misalnya dari salah satu sisi Pembagi Jalur. Barang yang dibakar hilang."
     ),

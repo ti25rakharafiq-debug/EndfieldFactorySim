@@ -1,0 +1,370 @@
+ROLE: Senior Kotlin Game Simulation Engineer.
+TUGAS EKSKLUSIF AKUN 1 (JANGAN UBAH FILE DI LUAR DAFTAR FILE DI BAWAH):
+1. Kalibrasi skala kecepatan dasar menjadi 2.2x lebih tenang agar pergerakan item & proses mesin nyaman dilihat mata tanpa merusak rasio produksi:
+   - Pada Contract.kt (enum MachineType): ubah baseCycleSec menjadi CONVEYOR=1.47f, FAST_CONVEYOR=0.69f, SPLITTER=1.47f, MERGER=1.47f, UNDERGROUND_BELT=1.47f, STORAGE_IN=2.2f, STORAGE_OUT=2.2f, CRUSHER=4.4f, SMELTER=8.8f, MOLDING_MACHINE=6.6f, CHEMICAL_MIXER=7.7f, ASSEMBLER=11.0f, PACKAGING_MACHINE=6.6f, QC_STATION=3.3f, INCINERATOR=2.2f. Biarkan CheatFlags.simSpeedMultiplier = 1.0f.
+   - Pada RecipeRegistry.kt: kalikan semua standardCycleTimeSec dengan 2.2f (crush_ore=4.4f, smelt_steel=8.8f, smelt_wafer=8.8f, mold_resin=6.6f, mix_solvent=7.7f, assemble_circuit=11.0f, assemble_servo=13.2f, assemble_battery=12.1f, assemble_core=17.6f, pack_crate=6.6f).
+   - Pada SimulationEngine.kt: pastikan step simulasi tidak mengalikan dt/slice dua kali dengan CheatFlags.simSpeedMultiplier (karena FactoryGameMain dan LogisticsManager sudah menanganinya).
+
+ATURAN OUTPUT & GIT (WAJIB DIPATUHI):
+- Output HANYA satu blok kode bash siap-paste di Termux, tanpa teks penjelasan apa pun.
+- Setiap file yang diubah WAJIB ditulis ulang utuh menggunakan heredoc single-quoted: cat << 'EOF' > <FILE_PATH_ASLI> ... EOF (wajib tanda kutip tunggal 'EOF' agar karakter $ pada Kotlin tidak error di bash).
+- DILARANG menjalankan git add, git commit, atau git push. Biarkan perubahan di working tree.
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/core/Contract.kt
+================================================================================
+package com.factorysim.endfield.core
+
+enum class Direction(val dx: Int, val dz: Int) {
+    NORTH(0, -1),
+    EAST(1, 0),
+    SOUTH(0, 1),
+    WEST(-1, 0);
+
+    fun nextClockwise(): Direction = when (this) {
+        NORTH -> EAST
+        EAST -> SOUTH
+        SOUTH -> WEST
+        WEST -> NORTH
+    }
+
+    fun opposite(): Direction = when (this) {
+        NORTH -> SOUTH
+        EAST -> WEST
+        SOUTH -> NORTH
+        WEST -> EAST
+    }
+}
+
+enum class MachineCategory(val label: String) {
+    LOGISTICS("Logistik"),
+    PRODUCTION("Produksi"),
+    UTILITY("Utilitas")
+}
+
+enum class MaterialId(val displayName: String, val tier: Int, val hexColor: String) {
+    RAW_ORE("Bijih Mentah", 1, "#8D6E63"),
+    RAW_SILICON("Silikon Mentah", 1, "#90A4AE"),
+    RAW_POLYMER("Polimer Mentah", 1, "#F48FB1"),
+    RAW_COAL("Batu Bara", 1, "#424242"),
+    CRUSHED_ORE("Bijih Hancur", 2, "#BCAAA4"),
+    INGOT_STEEL("Batang Baja", 2, "#607D8B"),
+    WAFER_SILICON("Wafer Silikon", 2, "#4FC3F7"),
+    RESIN_MOLD("Cetakan Resin", 2, "#FFB74D"),
+    CHEMICAL_SOLVENT("Pelarut Kimia", 2, "#AED581"),
+    CIRCUIT_BOARD("Papan Sirkuit", 3, "#2E7D32"),
+    SERVO_UNIT("Unit Servo", 3, "#7E57C2"),
+    BATTERY_CELL("Sel Baterai", 3, "#FDD835"),
+    ENDFIELD_CORE("Inti Endfield", 3, "#FF7043"),
+    PACKAGED_CRATE("Peti Kemasan", 3, "#A1887F")
+}
+
+enum class MachineType(
+    val displayName: String,
+    val category: MachineCategory,
+    val powerKw: Float,
+    val baseCycleSec: Float,
+    val isLogistics: Boolean,
+    val summary: String,
+    val usageGuide: String
+) {
+    STORAGE_IN(
+        "Gudang Masuk", MachineCategory.LOGISTICS, 0f, 1.0f, true,
+        "Sumber bahan mentah. Mengeluarkan bahan terus-menerus ke jalur.",
+        "Pilih bahan mentah, lalu pasang konveyor di sisi depan (arah panah). Mode multi output mengirim ke semua sisi yang tersambung dan bergantian jenis bahan."
+    ),
+    CONVEYOR(
+        "Konveyor", MachineCategory.LOGISTICS, 1f, 0.67f, true,
+        "Sabuk berjalan biasa untuk memindahkan barang antar kotak.",
+        "Letakkan berurutan dan arahkan panah menuju tujuan. Barang masuk dari belakang atau samping, lalu keluar di depan."
+    ),
+    FAST_CONVEYOR(
+        "Konveyor Ekspres", MachineCategory.LOGISTICS, 3f, 0.31f, true,
+        "Sabuk cepat, sekitar dua kali lipat kecepatan konveyor biasa.",
+        "Pasang seperti konveyor biasa. Gunakan di jalur utama yang sering macet atau jaraknya jauh."
+    ),
+    SPLITTER(
+        "Pembagi Jalur", MachineCategory.LOGISTICS, 1f, 0.67f, true,
+        "Membagi satu jalur masuk menjadi tiga jalur keluar secara bergiliran.",
+        "Masukkan barang dari belakang. Sambungkan konveyor keluar di depan, kiri, atau kanan. Sisi yang penuh atau kosong akan dilewati."
+    ),
+    MERGER(
+        "Penggabung Jalur", MachineCategory.LOGISTICS, 1f, 0.67f, true,
+        "Menyatukan beberapa jalur masuk menjadi satu jalur keluar.",
+        "Arahkan konveyor masuk dari belakang, kiri, atau kanan. Pasang satu konveyor keluar di depan."
+    ),
+    UNDERGROUND_BELT(
+        "Sabuk Bawah Tanah", MachineCategory.LOGISTICS, 2f, 0.67f, true,
+        "Terowongan untuk melewati jalur atau mesin lain.",
+        "Pasang pintu masuk dan pintu keluar dengan arah panah yang sama, jarak maksimal 4 kotak. Barang melompat dari pintu masuk ke pintu keluar."
+    ),
+    STORAGE_OUT(
+        "Gudang Keluar", MachineCategory.LOGISTICS, 0f, 1.0f, true,
+        "Tempat akhir untuk menampung barang jadi.",
+        "Arahkan konveyor menuju gudang ini dari sisi mana saja. Jumlah barang yang masuk dihitung sebagai hasil pabrik."
+    ),
+    CRUSHER(
+        "Penghancur", MachineCategory.PRODUCTION, 30f, 2.0f, false,
+        "Menghancurkan bijih mentah menjadi bijih hancur.",
+        "Sambungkan konveyor berisi Bijih Mentah ke sisi masuk, lalu pasang konveyor keluar menuju Peleburan."
+    ),
+    SMELTER(
+        "Peleburan", MachineCategory.PRODUCTION, 60f, 4.0f, false,
+        "Melebur bahan menjadi Batang Baja atau Wafer Silikon.",
+        "Masukkan Bijih Hancur dan Batu Bara untuk baja, atau Silikon Mentah untuk wafer. Ambil hasilnya lewat konveyor keluar."
+    ),
+    MOLDING_MACHINE(
+        "Mesin Cetak", MachineCategory.PRODUCTION, 40f, 3.0f, false,
+        "Mencetak polimer menjadi Cetakan Resin.",
+        "Beri pasokan Polimer Mentah lewat konveyor masuk, lalu kirim hasilnya ke Perakit atau Pengemas."
+    ),
+    CHEMICAL_MIXER(
+        "Pencampur Kimia", MachineCategory.PRODUCTION, 45f, 3.5f, false,
+        "Mencampur batu bara dan polimer menjadi Pelarut Kimia.",
+        "Butuh dua pasokan: Batu Bara dan Polimer Mentah. Pelarut yang keluar dipakai untuk membuat Sel Baterai."
+    ),
+    ASSEMBLER(
+        "Perakit", MachineCategory.PRODUCTION, 75f, 5.0f, false,
+        "Merakit beberapa komponen menjadi barang tingkat tinggi.",
+        "Pilih resep, masukkan semua komponen yang diminta (gabungkan jalur bila perlu), lalu sambungkan konveyor keluar."
+    ),
+    PACKAGING_MACHINE(
+        "Pengemas", MachineCategory.PRODUCTION, 35f, 3.0f, false,
+        "Mengemas Inti Endfield menjadi Peti Kemasan.",
+        "Masukkan Inti Endfield dan Cetakan Resin, lalu arahkan konveyor keluar ke Gudang Keluar."
+    ),
+    QC_STATION(
+        "Stasiun Kendali Mutu", MachineCategory.PRODUCTION, 20f, 1.5f, false,
+        "Memeriksa mutu barang sebelum dikirim.",
+        "Pasang di antara mesin terakhir dan Gudang Keluar: konveyor masuk di satu sisi, konveyor keluar di sisi depan."
+    ),
+    INCINERATOR(
+        "Insinerator", MachineCategory.PRODUCTION, 25f, 1.0f, false,
+        "Membakar barang berlebih agar jalur tidak macet.",
+        "Arahkan kelebihan barang ke sini, misalnya dari salah satu sisi Pembagi Jalur. Barang yang dibakar hilang."
+    ),
+    POWER_GENERATOR(
+        "Generator Listrik", MachineCategory.UTILITY, -150f, 1.0f, false,
+        "Pembangkit utama yang menghasilkan 150 kW.",
+        "Letakkan dekat jaringan listrik. Hubungkan ke mesin lewat Tiang Listrik atau Gardu."
+    ),
+    SOLAR_ARRAY(
+        "Panel Surya", MachineCategory.UTILITY, -80f, 1.0f, false,
+        "Pembangkit tenaga matahari yang menghasilkan 80 kW.",
+        "Pasang di area kosong dan sambungkan ke jaringan lewat Tiang Listrik."
+    ),
+    POWER_POLE(
+        "Tiang Listrik", MachineCategory.UTILITY, 0f, 1.0f, false,
+        "Meneruskan listrik ke area sekitarnya.",
+        "Pasang berantai dari pembangkit menuju mesin yang belum mendapat daya."
+    ),
+    SUBSTATION(
+        "Gardu Induk", MachineCategory.UTILITY, 0f, 1.0f, false,
+        "Penyalur listrik berjangkauan luas untuk area pabrik besar.",
+        "Letakkan di tengah kelompok mesin dan sambungkan ke pembangkit."
+    ),
+    BUFFER_BATTERY(
+        "Baterai Penyangga", MachineCategory.UTILITY, 0f, 1.0f, false,
+        "Menyimpan listrik berlebih sebagai cadangan.",
+        "Sambungkan ke jaringan listrik. Baterai terisi saat daya berlebih dan membantu saat daya kurang."
+    )
+}
+
+enum class BottleneckStatus { BALANCED_GREEN, STARVED_YELLOW, BOTTLENECK_RED, NO_POWER_GRAY }
+
+object CheatFlags {
+    var unlimitedStorage: Boolean = false
+    var zeroCycleTime: Boolean = false
+    var infinitePower: Boolean = false
+    var simSpeedMultiplier: Float = 1.0f
+    var autoBalanceTrigger: Boolean = false
+}
+
+object UiThemeState {
+    var isDarkTheme: Boolean = false
+}
+
+data class Recipe(
+    val id: String,
+    val machineType: MachineType,
+    val inputs: Map<MaterialId, Int>,
+    val output: MaterialId,
+    val outputQty: Int,
+    val standardCycleTimeSec: Float
+)
+
+data class MachineMetrics(
+    var standardCycleTime: Float = 0f,
+    var actualCycleTime: Float = 0f,
+    var transferTimeSec: Float = 0f,
+    var utilizationRate: Float = 0f,
+    var oeeScore: Float = 0f,
+    var throughputPerMin: Float = 0f,
+    var status: BottleneckStatus = BottleneckStatus.NO_POWER_GRAY,
+    var diagnosis: String = "Initializing"
+)
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/core/RecipeRegistry.kt
+================================================================================
+package com.factorysim.endfield.core
+
+object RecipeRegistry {
+
+    val allRecipes: List<Recipe> = listOf(
+        Recipe("crush_ore", MachineType.CRUSHER,
+            mapOf(MaterialId.RAW_ORE to 1), MaterialId.CRUSHED_ORE, 1, 2.0f),
+        Recipe("smelt_steel", MachineType.SMELTER,
+            mapOf(MaterialId.CRUSHED_ORE to 2, MaterialId.RAW_COAL to 1), MaterialId.INGOT_STEEL, 1, 4.0f),
+        Recipe("smelt_wafer", MachineType.SMELTER,
+            mapOf(MaterialId.RAW_SILICON to 2), MaterialId.WAFER_SILICON, 1, 4.0f),
+        Recipe("mold_resin", MachineType.MOLDING_MACHINE,
+            mapOf(MaterialId.RAW_POLYMER to 2), MaterialId.RESIN_MOLD, 1, 3.0f),
+        Recipe("mix_solvent", MachineType.CHEMICAL_MIXER,
+            mapOf(MaterialId.RAW_COAL to 1, MaterialId.RAW_POLYMER to 1), MaterialId.CHEMICAL_SOLVENT, 1, 3.5f),
+        Recipe("assemble_circuit", MachineType.ASSEMBLER,
+            mapOf(MaterialId.WAFER_SILICON to 1, MaterialId.RESIN_MOLD to 1), MaterialId.CIRCUIT_BOARD, 1, 5.0f),
+        Recipe("assemble_servo", MachineType.ASSEMBLER,
+            mapOf(MaterialId.INGOT_STEEL to 2, MaterialId.CIRCUIT_BOARD to 1), MaterialId.SERVO_UNIT, 1, 6.0f),
+        Recipe("assemble_battery", MachineType.ASSEMBLER,
+            mapOf(MaterialId.INGOT_STEEL to 1, MaterialId.CHEMICAL_SOLVENT to 2), MaterialId.BATTERY_CELL, 1, 5.5f),
+        Recipe("assemble_core", MachineType.ASSEMBLER,
+            mapOf(MaterialId.SERVO_UNIT to 1, MaterialId.BATTERY_CELL to 1, MaterialId.CIRCUIT_BOARD to 1),
+            MaterialId.ENDFIELD_CORE, 1, 8.0f),
+        Recipe("pack_crate", MachineType.PACKAGING_MACHINE,
+            mapOf(MaterialId.ENDFIELD_CORE to 1, MaterialId.RESIN_MOLD to 1), MaterialId.PACKAGED_CRATE, 1, 3.0f)
+    )
+
+    private val byIdMap: Map<String, Recipe> = allRecipes.associateBy { it.id }
+    private val byOutputMap: Map<MaterialId, Recipe> = allRecipes.associateBy { it.output }
+
+    fun getById(id: String): Recipe? = byIdMap[id]
+
+    fun getRecipesFor(machineType: MachineType): List<Recipe> =
+        allRecipes.filter { it.machineType == machineType }
+
+    fun getRecipeProducing(material: MaterialId): Recipe? = byOutputMap[material]
+
+    fun findCraftable(machineType: MachineType, stock: Map<MaterialId, Int>): Recipe? =
+        getRecipesFor(machineType)
+            .filter { recipe -> recipe.inputs.all { (material, qty) -> (stock[material] ?: 0) >= qty } }
+            .maxByOrNull { it.output.tier }
+
+    fun rawRequirements(material: MaterialId, quantity: Float = 1f): Map<MaterialId, Float> {
+        val totals = mutableMapOf<MaterialId, Float>()
+        accumulate(material, quantity, totals)
+        return totals
+    }
+
+    private fun accumulate(material: MaterialId, quantity: Float, totals: MutableMap<MaterialId, Float>) {
+        val recipe = byOutputMap[material]
+        if (recipe == null) {
+            totals[material] = (totals[material] ?: 0f) + quantity
+            return
+        }
+        val batches = quantity / recipe.outputQty
+        recipe.inputs.forEach { (input, qty) -> accumulate(input, qty * batches, totals) }
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/world/SimulationEngine.kt
+================================================================================
+package com.factorysim.endfield.world
+
+import com.factorysim.endfield.core.CheatFlags
+import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.logistics.LogisticsManager
+import com.factorysim.endfield.machines.PowerGridManager
+import com.factorysim.endfield.machines.ProductionProcessor
+
+class SimulationEngine(
+    val grid: FactoryGrid,
+    val powerManager: PowerGridManager,
+    val logisticsManager: LogisticsManager,
+    val productionProcessor: ProductionProcessor
+) {
+    companion object {
+        const val FIXED_STEP: Float = 0.05f
+        private const val MAX_FRAME_DELTA: Float = 0.25f
+        private const val MAX_STEPS_PER_UPDATE: Int = 240
+    }
+
+    var totalThroughputPerMin: Float = 0f
+    var globalOee: Float = 0f
+    var totalPowerGeneratedKw: Float = 0f
+    var totalPowerConsumedKw: Float = 0f
+    var batteryChargePercent: Float = 0f
+    var elapsedSimSeconds: Float = 0f
+
+    private var accumulator: Float = 0f
+
+    init {
+        logisticsManager.machineInput = { machine, material -> machine.tryAcceptInput(material) }
+    }
+
+    fun update(rawDelta: Float) {
+        if (CheatFlags.autoBalanceTrigger) {
+            logisticsManager.clearJammedBelts()
+            CheatFlags.autoBalanceTrigger = false
+        }
+
+        val multiplier = if (CheatFlags.simSpeedMultiplier > 0f) CheatFlags.simSpeedMultiplier else 0f
+        val clampedDelta = rawDelta.coerceIn(0f, MAX_FRAME_DELTA)
+        accumulator += clampedDelta * multiplier
+
+        var steps = 0
+        while (accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_UPDATE) {
+            stepOnce()
+            accumulator -= FIXED_STEP
+            steps++
+        }
+        if (steps >= MAX_STEPS_PER_UPDATE && accumulator >= FIXED_STEP) {
+            accumulator = 0f
+        }
+        if (steps > 0) {
+            refreshKpis()
+        }
+    }
+
+    private fun stepOnce() {
+        val machines = grid.getAllMachines()
+        val nodes = grid.getAllLogistics()
+        powerManager.update(machines, FIXED_STEP)
+        grid.syncPowerFlags()
+        productionProcessor.update(machines, FIXED_STEP)
+
+        // LogisticsManager multiplies dt by the sim speed itself; pre-divide so speed is applied exactly once.
+        val speed = CheatFlags.simSpeedMultiplier
+        val logisticsDt = if (speed > 0f) FIXED_STEP / speed else 0f
+        logisticsManager.update(nodes, logisticsDt)
+        elapsedSimSeconds += FIXED_STEP
+    }
+
+    private fun refreshKpis() {
+        totalPowerGeneratedKw = powerManager.totalGeneratedKw
+        totalPowerConsumedKw = powerManager.totalConsumedKw
+        batteryChargePercent = powerManager.batteryChargePercent
+
+        var oeeSum = 0f
+        var oeeCount = 0
+        for (machine in grid.getAllMachines()) {
+            when (machine.type) {
+                MachineType.STORAGE_IN,
+                MachineType.STORAGE_OUT,
+                MachineType.POWER_GENERATOR,
+                MachineType.SOLAR_ARRAY,
+                MachineType.POWER_POLE,
+                MachineType.SUBSTATION,
+                MachineType.BUFFER_BATTERY,
+                MachineType.INCINERATOR -> Unit
+                else -> {
+                    oeeSum += machine.metrics.oeeScore
+                    oeeCount++
+                }
+            }
+        }
+        totalThroughputPerMin = logisticsManager.getOutputRatePerMinute()
+        globalOee = if (oeeCount > 0) oeeSum / oeeCount else 0f
+    }
+}

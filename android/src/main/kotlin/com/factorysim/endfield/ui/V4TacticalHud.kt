@@ -514,6 +514,51 @@ internal object TacticalArt {
     }
 }
 
+/**
+ * Simulation speed presets shared by the HUD speed button and the mod menu.
+ * 0.0x is a full pause; every preset writes straight into CheatFlags.simSpeedMultiplier.
+ */
+internal object TacSimSpeed {
+    val STEPS: List<Float> = listOf(0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f)
+    private const val EPS = 0.01f
+    private const val PAUSE_BELOW = 0.001f
+
+    private fun sane(speed: Float): Float = if (speed.isNaN() || speed.isInfinite()) 1f else max(0f, speed)
+
+    fun indexOf(speed: Float): Int {
+        val s = sane(speed)
+        return STEPS.indexOfFirst { abs(it - s) < EPS }
+    }
+
+    /** Next preset in the cycle; an off-preset value (for example 0.45x) snaps up to the next larger preset. */
+    fun next(speed: Float): Float {
+        val s = sane(speed)
+        val idx = indexOf(s)
+        if (idx >= 0) return STEPS[(idx + 1) % STEPS.size]
+        return STEPS.firstOrNull { it > s + EPS } ?: STEPS.first()
+    }
+
+    fun isPaused(speed: Float): Boolean = sane(speed) < PAUSE_BELOW
+
+    fun label(speed: Float): String {
+        val s = sane(speed)
+        if (s < PAUSE_BELOW) return "PAUSE 0.0x"
+        val tenths = (s * 10f).roundToInt()
+        return if (abs(s * 10f - tenths) < 0.05f) String.format(Locale.US, "%.1fx", s)
+        else String.format(Locale.US, "%.2fx", s)
+    }
+
+    fun tone(speed: Float): TacTone {
+        val s = sane(speed)
+        return when {
+            s < PAUSE_BELOW -> TacTone.RED
+            s < 0.995f -> TacTone.AMBER
+            s <= 1.005f -> TacTone.NEUTRAL
+            else -> TacTone.CYAN
+        }
+    }
+}
+
 /** Flat tactical button: optional icon + optional caption on a slate plate. */
 internal class TacticalButton(
     private val skin: Skin,
@@ -697,6 +742,7 @@ class V4TacticalHud(
     private val oeeBar = TacticalMeter(uiSkin, font)
     private val flowBar = TacticalMeter(uiSkin, font)
 
+    private val speedButton = TacticalButton(uiSkin, "flow", "1.0x", TacTone.NEUTRAL, iconSize) { cycleSimSpeed() }
     private val modeButton = TacticalButton(uiSkin, null, "Easy", TacTone.EMERALD, iconSize) { cycleMode() }
     private val heatButton = TacticalButton(uiSkin, "heat", null, TacTone.NEUTRAL, iconSize) { toggleHeatmap() }
     private val vsmButton = TacticalButton(uiSkin, "chart", "VSM", TacTone.NEUTRAL, iconSize) { openAnalytics() }
@@ -891,6 +937,7 @@ class V4TacticalHud(
         strip.add(telemetryCell("gauge", TacticalArt.CYAN, oeeBar, lh * 5.4f)).padRight(gap)
         strip.add(telemetryCell("flow", TacticalArt.AMBER, flowBar, lh * 5.8f))
         strip.add().expandX().fillX()
+        strip.add(speedButton).height(btnH).width(lh * 9.2f).padRight(gap * 0.6f)
         strip.add(modeButton).height(btnH).padRight(gap * 0.6f)
         strip.add(heatButton).height(btnH).width(btnH * 1.25f).padRight(gap * 0.6f)
         strip.add(vsmButton).height(btnH).padRight(gap * 0.6f)
@@ -1108,6 +1155,18 @@ class V4TacticalHud(
         syncToggles()
     }
 
+    /** Cycles 0.0x (pause) -> 0.5x -> 1.0x -> 1.5x -> 2.0x -> 3.0x and applies it to the simulation at once. */
+    private fun cycleSimSpeed() {
+        CheatFlags.simSpeedMultiplier = TacSimSpeed.next(CheatFlags.simSpeedMultiplier)
+        syncSpeed()
+    }
+
+    private fun syncSpeed() {
+        val speed = CheatFlags.simSpeedMultiplier
+        speedButton.setText(TacSimSpeed.label(speed))
+        speedButton.setTone(TacSimSpeed.tone(speed))
+    }
+
     // ================================================================ inspector
 
     private fun openInspector(coord: GridCoord) {
@@ -1253,6 +1312,7 @@ class V4TacticalHud(
         sfxItem.setTone(if (sfx) TacTone.EMERALD else TacTone.NEUTRAL)
         bgmItem.setText(if (bgm) "BGM: ON" else "BGM: OFF")
         bgmItem.setTone(if (bgm) TacTone.EMERALD else TacTone.NEUTRAL)
+        syncSpeed()
     }
 
     // ================================================================ layout

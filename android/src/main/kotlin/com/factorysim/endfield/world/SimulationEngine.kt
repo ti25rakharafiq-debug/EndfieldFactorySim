@@ -37,9 +37,11 @@ class SimulationEngine(
             CheatFlags.autoBalanceTrigger = false
         }
 
-        val multiplier = if (CheatFlags.simSpeedMultiplier > 0f) CheatFlags.simSpeedMultiplier else 0f
-        val clampedDelta = rawDelta.coerceIn(0f, MAX_FRAME_DELTA)
-        accumulator += clampedDelta * multiplier
+        // rawDelta sudah diskalakan oleh pemanggil (FactoryGameMain), jadi tidak dikalikan lagi di sini.
+        // Kecepatan 0 atau negatif tetap berarti jeda.
+        if (CheatFlags.simSpeedMultiplier > 0f) {
+            accumulator += rawDelta.coerceIn(0f, MAX_FRAME_DELTA)
+        }
 
         var steps = 0
         while (accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_UPDATE) {

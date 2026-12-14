@@ -22,9 +22,6 @@ class FloatingModMenu(
     private val uiSkin: Skin
 ) : Disposable {
 
-    private val speedSteps = floatArrayOf(1f, 2f, 5f, 10f)
-    private val speedLabels = arrayOf("1x", "2x", "5x", "10x")
-
     private var expanded = false
     private var userMoved = false
 
@@ -144,10 +141,9 @@ class FloatingModMenu(
         }
     }
 
+    /** Cycles 0.0x (pause) -> 0.5x -> 1.0x -> 1.5x -> 2.0x -> 3.0x, the same presets as the HUD button. */
     private fun cycleSpeed() {
-        val current = CheatFlags.simSpeedMultiplier
-        val index = speedSteps.indexOfFirst { abs(it - current) < 0.01f }
-        CheatFlags.simSpeedMultiplier = speedSteps[(index + 1) % speedSteps.size]
+        CheatFlags.simSpeedMultiplier = TacSimSpeed.next(CheatFlags.simSpeedMultiplier)
     }
 
     private fun applyToggle(button: TextButton, name: String, on: Boolean) {
@@ -161,9 +157,8 @@ class FloatingModMenu(
         applyToggle(powerButton, "Infinite Power", CheatFlags.infinitePower)
 
         val speed = CheatFlags.simSpeedMultiplier
-        val index = speedSteps.indexOfFirst { abs(it - speed) < 0.01f }
-        speedButton.setText(if (index >= 0) "Sim Speed [${speedLabels[index]}]" else "Sim Speed [custom]")
-        speedButton.isChecked = speed > 1.001f
+        speedButton.setText("Sim Speed [${TacSimSpeed.label(speed)}]")
+        speedButton.isChecked = abs(speed - 1f) > 0.001f
 
         modPill.background = if (expanded) sagePill else lavenderPill
     }

@@ -9,6 +9,7 @@ import com.factorysim.endfield.core.MaterialId
 import com.factorysim.endfield.machines.MachineEntity
 import com.factorysim.endfield.world.FactoryGrid
 import com.factorysim.endfield.world.GridCoord
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.min
 
@@ -49,6 +50,7 @@ class LogisticsManager(private val grid: FactoryGrid) {
         nodes.forEach { node ->
             if (node.isJammed) {
                 node.itemsOnBelt.clear()
+                node.tunnelTransit.clear()
                 node.isJammed = false
                 node.blockedSec = 0f
             }
@@ -58,6 +60,68 @@ class LogisticsManager(private val grid: FactoryGrid) {
     fun getOutputRatePerMinute(): Float {
         val span = min(clockSec, RATE_WINDOW_SEC).coerceAtLeast(MIN_RATE_SPAN_SEC)
         return deliveryTimes.size * 60f / span
+    }
+
+    /** True when [node] is the output end of a tunnel pair. */
+    fun isTunnelExit(node: LogisticsNode): Boolean {
+        if (node.type != MachineType.UNDERGROUND_BELT) return false
+        // Tunnels in one line pair up from upstream: entrance, exit, entrance, exit, ...
+        var behind = nearestTunnel(node, -1)
+        var exit = false
+        while (behind != null) {
+            exit = !exit
+            behind = nearestTunnel(behind, -1)
+        }
+        return exit
+    }
+
+    /** The other end of the tunnel, or null for non-tunnels and unpaired entrances. */
+    fun findPairedTunnelNode(node: LogisticsNode): LogisticsNode? {
+        if (node.type != MachineType.UNDERGROUND_BELT) return null
+        return nearestTunnel(node, if (isTunnelExit(node)) -1 else 1)
+    }
+
+    /**
+     * Travel direction of the flow entering [node] (same convention as ConveyorItem.entryDirection),
+     * so the input side is the opposite of the result. Straight input wins over side inputs.
+     * Returns null when nothing feeds the node.
+     */
+    fun resolveIncomingDirection(node: LogisticsNode): Direction? {
+        if (isTunnelExit(node)) return node.facing
+        val preference = listOf(
+            node.facing,
+            node.facing.nextClockwise(),
+            node.facing.nextClockwise().opposite(),
+            node.facing.opposite()
+        )
+        return preference.firstOrNull { travel ->
+            !(node.isBeltLike && travel == node.facing.opposite()) && feedsInto(node, travel)
+        }
+    }
+
+    private fun feedsInto(node: LogisticsNode, travel: Direction): Boolean {
+        val cell = grid.getCellXZ(node.coord.x - travel.dx, node.coord.z - travel.dz) ?: return false
+        val feeder = cell.logistics
+        if (feeder != null) {
+            return travel in feeder.getOutputDirections() && findTunnelExit(feeder) == null
+        }
+        val machine = cell.machine ?: return false
+        return machine.facing == travel && machine.type !in NON_PRODUCERS
+    }
+
+    /** Nearest same-facing tunnel within range; [sign] is 1 for downstream, -1 for upstream. */
+    private fun nearestTunnel(from: LogisticsNode, sign: Int): LogisticsNode? {
+        for (distance in 1..TUNNEL_RANGE) {
+            val offset = distance * sign
+            val candidate = grid.getCellXZ(
+                from.coord.x + from.facing.dx * offset,
+                from.coord.z + from.facing.dz * offset
+            )?.logistics ?: continue
+            if (candidate.type == MachineType.UNDERGROUND_BELT && candidate.facing == from.facing) {
+                return candidate
+            }
+        }
+        return null
     }
 
     private fun key(x: Int, z: Int): Long = (x.toLong() shl 32) or (z.toLong() and 0xffffffffL)
@@ -79,6 +143,7 @@ class LogisticsManager(private val grid: FactoryGrid) {
     private fun simulate(dt: Float) {
         clockSec += dt
         nodes.forEach { advance(it, dt) }
+        nodes.forEach { advanceTunnel(it, dt) }
         nodes.forEach { node ->
             if (node.type == MachineType.STORAGE_IN) emit(node, dt)
             else if (node.isBeltLike) discharge(node, dt)
@@ -96,6 +161,36 @@ class LogisticsManager(private val grid: FactoryGrid) {
             item.elapsedTransferSec += dt
             limit = (item.progress - LogisticsNode.ITEM_SPACING).coerceAtLeast(0f)
         }
+    }
+
+    private fun advanceTunnel(node: LogisticsNode, dt: Float) {
+        val transit = node.tunnelTransit
+        if (transit.isEmpty()) return
+        transit.forEach {
+            it.remainingSec -= dt
+            it.item.elapsedTransferSec += dt
+        }
+        val head = transit.first()
+        val exit = findTunnelExit(node)
+        if (exit == null) {
+            // The pair was removed or rotated: resurface at this node so the item is not lost.
+            if (node.canAcceptItem()) {
+                transit.removeAt(0)
+                node.accept(head.item, node.facing)
+            }
+            return
+        }
+        if (head.remainingSec <= 0f && handOver(head.item, exit, node.facing)) transit.removeAt(0)
+    }
+
+    private fun enterTunnel(entrance: LogisticsNode, exit: LogisticsNode, item: ConveyorItem): Boolean {
+        val distance = abs(exit.coord.x - entrance.coord.x) + abs(exit.coord.z - entrance.coord.z)
+        // Bounded like a surface belt of the same length, so a blocked exit backs up the entrance.
+        if (entrance.tunnelTransit.size > distance * LogisticsNode.BELT_CAPACITY) return false
+        val totalSec = distance.toFloat() / speedOf(entrance.type)
+        item.exitDirection = entrance.facing
+        entrance.tunnelTransit.add(TunnelTransit(item, totalSec))
+        return true
     }
 
     private fun discharge(node: LogisticsNode, dt: Float) {
@@ -120,7 +215,7 @@ class LogisticsManager(private val grid: FactoryGrid) {
     private fun moveHead(node: LogisticsNode, head: ConveyorItem): Boolean {
         if (node.type == MachineType.UNDERGROUND_BELT) {
             val exit = findTunnelExit(node)
-            if (exit != null) return handOver(head, exit, node.facing)
+            if (exit != null) return enterTunnel(node, exit, head)
         }
         val machine = node.targetMachine
         if (machine != null && machineInput(machine, head.material)) return true
@@ -138,15 +233,9 @@ class LogisticsManager(private val grid: FactoryGrid) {
         return false
     }
 
-    private fun findTunnelExit(entrance: LogisticsNode): LogisticsNode? {
-        for (distance in 1..TUNNEL_RANGE) {
-            val candidate = nodeAt(entrance, entrance.facing, distance) ?: continue
-            if (candidate.type == MachineType.UNDERGROUND_BELT && candidate.facing == entrance.facing) {
-                return candidate
-            }
-        }
-        return null
-    }
+    /** Exit fed by [entrance]; an exit is never treated as the entrance of the next pair. */
+    private fun findTunnelExit(entrance: LogisticsNode): LogisticsNode? =
+        if (isTunnelExit(entrance)) null else findPairedTunnelNode(entrance)
 
     private fun handOver(item: ConveyorItem, target: LogisticsNode, travel: Direction): Boolean {
         if (target.isBeltLike && target.facing == travel.opposite()) return false
@@ -167,7 +256,7 @@ class LogisticsManager(private val grid: FactoryGrid) {
                 val feeder = nodeAt(merger, travel.opposite())
                 val head = feeder?.itemsOnBelt?.firstOrNull()
                 feeder != null && head != null && head.progress >= 1f &&
-                    travel in feeder.getOutputDirections()
+                    travel in feeder.getOutputDirections() && findTunnelExit(feeder) == null
             }
         }
 
@@ -238,7 +327,7 @@ class LogisticsManager(private val grid: FactoryGrid) {
         val blocked = node.blockedSec >= JAM_THRESHOLD_SEC ||
             (node.type == MachineType.STORAGE_OUT && !node.canAcceptItem())
         val idle = when {
-            node.isBeltLike -> node.itemsOnBelt.isEmpty()
+            node.isBeltLike -> node.itemsOnBelt.isEmpty() && node.tunnelTransit.isEmpty()
             node.type == MachineType.STORAGE_OUT -> node.itemsTransferredCount == 0
             else -> false
         }
@@ -261,8 +350,8 @@ class LogisticsManager(private val grid: FactoryGrid) {
     }
 
     private companion object {
-        const val BELT_SPEED = 1.5f
-        const val FAST_SPEED = 3.2f
+        const val BELT_SPEED = 0.68f
+        const val FAST_SPEED = 1.45f
         const val TUNNEL_RANGE = 4
         const val MAX_STEP_SEC = 0.05f
         const val MAX_FRAME_SEC = 2.0f
@@ -270,5 +359,11 @@ class LogisticsManager(private val grid: FactoryGrid) {
         const val RATE_WINDOW_SEC = 60f
         const val MIN_RATE_SPAN_SEC = 10f
         const val NODE_WINDOW_SEC = 5f
+        val NON_PRODUCERS = setOf(
+            MachineType.POWER_GENERATOR,
+            MachineType.SOLAR_ARRAY,
+            MachineType.BUFFER_BATTERY,
+            MachineType.POWER_POLE
+        )
     }
 }

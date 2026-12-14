@@ -1,0 +1,4662 @@
+ROLE: Senior Android LibGDX UI & Release Integration Engineer.
+TUGAS EKSKLUSIF AKUN 5 (JANGAN UBAH FILE LOGISTIK/RENDERER DI LUAR DAFTAR FILE DI BAWAH):
+1. Tambahkan tombol / kontrol pengali kecepatan simulasi di HUD V4 (misalnya siklus preset: 0.5x, 1.0x [Default], 1.5x, 2.0x, 3.0x, dan Pause 0.0x) yang langsung mengubah CheatFlags.simSpeedMultiplier dan menampilkan label kecepatan aktif di layar.
+2. Verifikasi FactoryGameMain.kt agar loop simulasi memakai CheatFlags.simSpeedMultiplier dengan mulus untuk semua preset 0.5x sampai 3.0x tanpa jitter.
+3. Karena Akun 5 adalah tahap terakhir setelah Akun 1, 2, 3, dan 4 selesai dijalankan, di bagian PALING AKHIR skrip bash wajib jalankan git add, git commit, dan git push ke branch main.
+
+ATURAN OUTPUT & GIT (WAJIB DIPATUHI):
+- Output HANYA satu blok kode bash siap-paste di Termux, tanpa teks penjelasan apa pun.
+- Setiap file yang diubah WAJIB ditulis ulang utuh menggunakan heredoc single-quoted: cat << 'EOF' > <FILE_PATH_ASLI> ... EOF.
+- Di baris paling akhir skrip bash, WAJIB jalankan:
+  git status -s
+  git add -A
+  git commit -m "fix(sim,v4): kalibrasi kecepatan 0.45x, orientasi GLB & tunnel, animasi V4, dan kontrol speed HUD"
+  git push origin main
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/FactoryGameMain.kt
+================================================================================
+package com.factorysim.endfield
+
+import com.badlogic.gdx.ApplicationAdapter
+import com.badlogic.gdx.Gdx
+import com.badlogic.gdx.InputMultiplexer
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.GL20
+import com.badlogic.gdx.graphics.Pixmap
+import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.graphics.g2d.BitmapFont
+import com.badlogic.gdx.graphics.g2d.GlyphLayout
+import com.badlogic.gdx.graphics.g2d.SpriteBatch
+import com.badlogic.gdx.graphics.glutils.FrameBuffer
+import com.badlogic.gdx.graphics.glutils.ShapeRenderer
+import com.badlogic.gdx.math.MathUtils
+import com.badlogic.gdx.scenes.scene2d.Stage
+import com.badlogic.gdx.scenes.scene2d.ui.Skin
+import com.badlogic.gdx.utils.viewport.ExtendViewport
+import com.factorysim.endfield.audio.*
+import com.factorysim.endfield.core.*
+import com.factorysim.endfield.world.*
+import com.factorysim.endfield.logistics.*
+import com.factorysim.endfield.machines.*
+import com.factorysim.endfield.render.*
+import com.factorysim.endfield.ui.*
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class FactoryGameMain : ApplicationAdapter() {
+
+    private lateinit var grid: FactoryGrid
+    private lateinit var powerGridManager: PowerGridManager
+    private lateinit var logisticsManager: LogisticsManager
+    private lateinit var productionProcessor: ProductionProcessor
+    private lateinit var simulationEngine: SimulationEngine
+    private lateinit var cameraController: IsometricCameraController
+    private lateinit var skin: Skin
+    private lateinit var stage: Stage
+
+    // V4 modules (created after the asset loading screen finishes)
+    private lateinit var v4Assets: V4AssetManager
+    private lateinit var worldRenderer: V4PbrWorldRenderer
+    private lateinit var hud: V4TacticalHud
+    private lateinit var actionOverlay: FloatingActionOverlay
+    private lateinit var inspectorPanel: MachineInspectorPanel
+    private lateinit var modMenu: FloatingModMenu
+
+    // V3 modules
+    private lateinit var workforceSystem: WorkforceMaintenanceSystem
+    private lateinit var qualitySystem: QualityWastePowerSystem
+    private lateinit var environmentRenderer: V3EnvironmentAndHeatmapRenderer
+    private lateinit var audioEngine: FactoryAudioEngine
+    private lateinit var analyticsPanel: AnalyticsVsmPanel
+
+    // Loading screen resources
+    private lateinit var loadingViewport: ExtendViewport
+    private lateinit var loadingShapes: ShapeRenderer
+    private lateinit var loadingBatch: SpriteBatch
+    private lateinit var loadingFont: BitmapFont
+    private val loadingLayout = GlyphLayout()
+    private var loadingTimeSec = 0f
+    private var loadingHoldSec = 0f
+    private var displayProgress = 0f
+    private var assetsDone = false
+    private var assetLoadFailed = false
+
+    /** True once V4 assets are loaded and the renderer, HUD and panels exist. */
+    private var ready = false
+    private var lastWidth = 0
+    private var lastHeight = 0
+
+    private val rawMaterials = listOf(MaterialId.RAW_ORE, MaterialId.RAW_SILICON, MaterialId.RAW_POLYMER, MaterialId.RAW_COAL)
+
+    /** Empty tile that currently shows a build preview. */
+    private var pendingCoord: GridCoord? = null
+
+    /** Occupied tile that currently shows the edit pill. */
+    private var editCoord: GridCoord? = null
+
+    /** False after a failed load, so that pause() does not overwrite the unreadable save. */
+    private var autosaveAllowed = true
+
+    private var renderTimeSec = 0f
+    private var stateTimerSec = 0f
+
+    /** Belt item ids that already went through the Six Sigma roll. */
+    private val inspectedItemIds = HashSet<Long>()
+
+    private class MachineSnapshot(
+        val machine: MachineEntity,
+        val progress: Float,
+        val crafting: Boolean,
+        val inputTotal: Int,
+        val multiplier: Float,
+        val halted: Boolean,
+        val recipe: Recipe?,
+        val stashedInput: Map<MaterialId, Int>?
+    )
+
+    override fun create() {
+        V3RuntimeState.resetAll()
+        lastWidth = Gdx.graphics.width
+        lastHeight = Gdx.graphics.height
+
+        grid = FactoryGrid()
+        loadOrSeedFactory()
+
+        powerGridManager = PowerGridManager(grid)
+        logisticsManager = LogisticsManager(grid)
+        productionProcessor = ProductionProcessor(grid)
+        simulationEngine = SimulationEngine(grid, powerGridManager, logisticsManager, productionProcessor)
+
+        workforceSystem = WorkforceMaintenanceSystem(grid)
+        qualitySystem = QualityWastePowerSystem(grid)
+
+        cameraController = IsometricCameraController()
+        cameraController.attachGrid(grid)
+        cameraController.onTileTapped = { coord -> handleWorldTap(coord) }
+        cameraController.onDragPathUpdated = { path -> handleDragUpdated(path) }
+        cameraController.onDragPathCommitted = { path -> handleDragCommitted(path) }
+
+        stage = Stage(ExtendViewport(1280f, 720f))
+        skin = HudSkinFactory.create()
+
+        initLoadingScreen()
+
+        // Start streaming the real binary assets; the loading screen runs until update() finishes.
+        v4Assets = V4AssetManager()
+        try {
+            v4Assets.queueAll()
+        } catch (t: Throwable) {
+            Gdx.app.error(TAG, "Antrean aset V4 gagal, memakai model prosedural", t)
+            assetLoadFailed = true
+            assetsDone = true
+        }
+
+        // No gameplay input until the world is ready.
+        Gdx.input.inputProcessor = null
+    }
+
+    /** Builds the renderer, audio, HUD and panels once V4 assets are available. */
+    private fun finishInitialization() {
+        worldRenderer = V4PbrWorldRenderer(cameraController, v4Assets)
+        environmentRenderer = V3EnvironmentAndHeatmapRenderer(cameraController)
+        audioEngine = FactoryAudioEngine(v4Assets)
+
+        hud = V4TacticalHud(
+            uiSkin = skin,
+            hostStage = stage,
+            modelFactory = worldRenderer.modelFactory,
+            statusProvider = {
+                FactoryStatus(
+                    generatedKw = simulationEngine.totalPowerGeneratedKw,
+                    consumedKw = simulationEngine.totalPowerConsumedKw,
+                    batteryPercent = simulationEngine.batteryChargePercent,
+                    globalOeePercent = simulationEngine.globalOee,
+                    itemsPerMinute = simulationEngine.totalThroughputPerMin
+                )
+            }
+        )
+        hud.onBuildSelectionChanged = { type ->
+            cameraController.isConveyorDragMode =
+                type == MachineType.CONVEYOR || type == MachineType.FAST_CONVEYOR
+            clearTileFocus()
+            worldRenderer.dragGhostPath = emptyList()
+        }
+
+        actionOverlay = FloatingActionOverlay(skin, stage, cameraController)
+        actionOverlay.onRotate = { onPillRotate() }
+        actionOverlay.onBuild = { onPillBuild() }
+        actionOverlay.onCancel = { clearTileFocus() }
+        actionOverlay.onInfo = { onPillInfo() }
+        actionOverlay.onDelete = { onPillDelete() }
+
+        inspectorPanel = MachineInspectorPanel(skin) {
+            clearTileFocus()
+        }
+
+        analyticsPanel = AnalyticsVsmPanel(skin)
+        qualitySystem.onMinuteSample = { sample -> analyticsPanel.recordMinuteSample(sample) }
+        wireHud()
+
+        hud.attachTo(stage)
+        if (hud.stage == null) stage.addActor(hud)
+        stage.addActor(actionOverlay)
+        stage.addActor(inspectorPanel)
+        stage.addActor(analyticsPanel)
+
+        modMenu = FloatingModMenu(stage, skin)
+
+        // Every production machine (seeded, loaded or templated) gets a default operator.
+        ensureWorkers()
+
+        Gdx.input.inputProcessor = InputMultiplexer(stage, cameraController)
+
+        if (lastWidth > 0 && lastHeight > 0) {
+            worldRenderer.resize(lastWidth, lastHeight)
+            modMenu.resize(lastWidth, lastHeight)
+        }
+        ready = true
+    }
+
+    // ------------------------------------------------------------------ loading screen
+
+    private fun initLoadingScreen() {
+        loadingViewport = ExtendViewport(1280f, 720f)
+        loadingViewport.update(max(lastWidth, 1), max(lastHeight, 1), true)
+        loadingShapes = ShapeRenderer()
+        loadingBatch = SpriteBatch()
+        loadingFont = BitmapFont()
+        loadingFont.region.texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+    }
+
+    private fun renderLoading(delta: Float) {
+        loadingTimeSec += delta
+
+        if (!assetsDone) {
+            assetsDone = try {
+                v4Assets.update()
+            } catch (t: Throwable) {
+                Gdx.app.error(TAG, "Pemuatan aset V4 gagal, lanjut dengan aset yang tersedia", t)
+                assetLoadFailed = true
+                true
+            }
+        }
+
+        val target = if (assetsDone) 1f else v4Assets.progress.coerceIn(0f, 1f)
+        displayProgress = max(displayProgress, displayProgress + (target - displayProgress) * min(1f, delta * 6f))
+        if (assetsDone && displayProgress > 0.995f) displayProgress = 1f
+
+        Gdx.gl.glClearColor(0.045f, 0.06f, 0.075f, 1f)
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT)
+        Gdx.gl.glEnable(GL20.GL_BLEND)
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+
+        loadingViewport.apply()
+        val w = loadingViewport.worldWidth
+        val h = loadingViewport.worldHeight
+        val proj = loadingViewport.camera.combined
+
+        val barW = min(w * 0.62f, 720f)
+        val barH = 14f
+        val barX = (w - barW) / 2f
+        val barY = h * 0.42f
+        val fillW = barW * displayProgress
+
+        loadingShapes.projectionMatrix = proj
+
+        // Faint blueprint grid.
+        loadingShapes.begin(ShapeRenderer.ShapeType.Line)
+        loadingShapes.setColor(0.16f, 0.22f, 0.27f, 0.35f)
+        var gx = 0f
+        while (gx <= w) {
+            loadingShapes.line(gx, 0f, gx, h)
+            gx += GRID_SPACING
+        }
+        var gy = 0f
+        while (gy <= h) {
+            loadingShapes.line(0f, gy, w, gy)
+            gy += GRID_SPACING
+        }
+        // Bar frame and corner ticks.
+        loadingShapes.setColor(0.35f, 0.47f, 0.55f, 0.9f)
+        loadingShapes.rect(barX - 4f, barY - 4f, barW + 8f, barH + 8f)
+        loadingShapes.setColor(0.98f, 0.70f, 0.18f, 0.95f)
+        loadingShapes.line(barX - 14f, barY + barH + 14f, barX + 26f, barY + barH + 14f)
+        loadingShapes.line(barX - 14f, barY + barH + 14f, barX - 14f, barY + barH - 8f)
+        loadingShapes.line(barX + barW + 14f, barY - 14f, barX + barW - 26f, barY - 14f)
+        loadingShapes.line(barX + barW + 14f, barY - 14f, barX + barW + 14f, barY + 8f)
+        loadingShapes.end()
+
+        loadingShapes.begin(ShapeRenderer.ShapeType.Filled)
+        loadingShapes.setColor(0.08f, 0.11f, 0.14f, 1f)
+        loadingShapes.rect(barX, barY, barW, barH)
+        loadingShapes.setColor(0.98f, 0.70f, 0.18f, 1f)
+        loadingShapes.rect(barX, barY, fillW, barH)
+        if (displayProgress < 1f) {
+            val pulse = 0.65f + 0.35f * MathUtils.sin(loadingTimeSec * 6f)
+            val head = min(18f, fillW)
+            loadingShapes.setColor(1f, 0.92f, 0.62f, pulse)
+            loadingShapes.rect(barX + fillW - head, barY, head, barH)
+        }
+        // Segment separators give the bar a tactical, gauge-like look.
+        loadingShapes.setColor(0.045f, 0.06f, 0.075f, 1f)
+        for (i in 1 until BAR_SEGMENTS) {
+            loadingShapes.rect(barX + barW * i / BAR_SEGMENTS - 1f, barY, 2f, barH)
+        }
+        loadingShapes.end()
+
+        val percent = (displayProgress * 100f).toInt().coerceIn(0, 100)
+        val status = when {
+            assetLoadFailed -> "Sebagian aset gagal dimuat, memakai model prosedural"
+            displayProgress < 0.35f -> "Memuat model 3D mesin dan properti"
+            displayProgress < 0.80f -> "Memuat tekstur PBR lantai"
+            displayProgress < 1f -> "Memuat audio pabrik"
+            else -> "Aset siap, memulai simulasi"
+        }
+        val tip = LOADING_TIPS[((loadingTimeSec / 2.5f).toInt()) % LOADING_TIPS.size]
+
+        loadingBatch.projectionMatrix = proj
+        loadingBatch.begin()
+
+        loadingFont.data.setScale(2.4f)
+        loadingFont.setColor(0.93f, 0.96f, 0.98f, 1f)
+        loadingLayout.setText(loadingFont, "FACTORY SIM ENDFIELD")
+        loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY + 150f)
+
+        loadingFont.data.setScale(1.15f)
+        loadingFont.setColor(0.98f, 0.70f, 0.18f, 1f)
+        loadingLayout.setText(loadingFont, "V4 PBR TACTICAL EDITION")
+        loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY + 112f)
+
+        loadingFont.data.setScale(1.1f)
+        if (assetLoadFailed) loadingFont.setColor(1f, 0.55f, 0.25f, 1f)
+        else loadingFont.setColor(0.70f, 0.80f, 0.86f, 1f)
+        loadingFont.draw(loadingBatch, status, barX, barY + barH + 34f)
+
+        loadingFont.setColor(0.93f, 0.96f, 0.98f, 1f)
+        val percentText = "$percent%"
+        loadingLayout.setText(loadingFont, percentText)
+        loadingFont.draw(loadingBatch, loadingLayout, barX + barW - loadingLayout.width, barY + barH + 34f)
+
+        loadingFont.data.setScale(0.95f)
+        loadingFont.setColor(0.52f, 0.62f, 0.69f, 1f)
+        loadingLayout.setText(loadingFont, tip)
+        loadingFont.draw(loadingBatch, loadingLayout, (w - loadingLayout.width) / 2f, barY - 34f)
+
+        loadingBatch.end()
+    }
+
+    // ------------------------------------------------------------------ V3 wiring
+
+    private fun loadOrSeedFactory() {
+        if (LayoutSaveAndTemplates.hasSavedLayout()) {
+            if (LayoutSaveAndTemplates.loadLayout(grid)) return
+            autosaveAllowed = false
+            grid.clearAll()
+        }
+        grid.seedStarterFactory()
+    }
+
+    private fun wireHud() {
+        hud.onModeChanged = { mode ->
+            V3RuntimeState.gameMode = mode
+            if (mode == GameMode.EASY) qualitySystem.resetGridTrip()
+            hud.showToast("Mode: ${mode.label}")
+        }
+        hud.onSaveRequested = {
+            val saved = LayoutSaveAndTemplates.saveLayout(grid)
+            if (saved) autosaveAllowed = true
+            hud.showToast(if (saved) "Layout tersimpan" else "Gagal menyimpan layout")
+        }
+        hud.onResetConfirmed = {
+            clearTileFocus()
+            LayoutSaveAndTemplates.resetToEmptyGround(grid)
+            resetRuntimeKeepingSettings()
+            hud.showToast("Lahan dikosongkan")
+        }
+        hud.onTemplateSelected = { templateId, clearFirst ->
+            clearTileFocus()
+            if (clearFirst) resetRuntimeKeepingSettings()
+            val placed = LayoutSaveAndTemplates.applyTemplate(grid, templateId, clearFirst = clearFirst)
+            if (placed > 0) {
+                ensureWorkers()
+                audioEngine.playBuildSfx()
+                triggerSurge()
+                hud.showToast("${templateId.title}: $placed bangunan dipasang")
+            } else {
+                hud.showToast("${templateId.title}: tidak ada kotak yang bisa dipakai")
+            }
+        }
+        hud.onToggleHeatmap = { enabled -> V3RuntimeState.heatmapEnabled = enabled }
+        hud.onOpenAnalytics = {
+            clearTileFocus()
+            analyticsPanel.show()
+            analyticsPanel.toFront()
+        }
+        hud.onToggleWorkerType = { coord ->
+            val machine = grid.getCell(coord)?.machine
+            if (machine != null && isProcessor(machine.type)) {
+                val next =
+                    if (workforceSystem.getWorker(coord).type == WorkerType.HUMAN) WorkerType.ROBOT
+                    else WorkerType.HUMAN
+                workforceSystem.assignWorker(coord, next)
+                hud.showToast("Pekerja: ${next.label}")
+            } else if (machine != null) {
+                hud.showToast("Hanya mesin produksi yang memiliki pekerja")
+            }
+        }
+        hud.onRepairMachine = { coord ->
+            val power = V3RuntimeState.powerV3
+            if (power.isTripped && power.tripCooldownSec <= 0f) qualitySystem.resetGridTrip()
+            workforceSystem.triggerManualRepair(coord)
+            hud.showToast("Perbaikan manual dimulai")
+        }
+    }
+
+    /** Gives every production machine without a worker a default human operator. */
+    private fun ensureWorkers() {
+        for (machine in grid.getAllMachines()) {
+            if (isProcessor(machine.type) && !V3RuntimeState.workers.containsKey(machine.coord)) {
+                workforceSystem.assignWorker(machine.coord, WorkerType.HUMAN)
+            }
+        }
+    }
+
+    private fun resetRuntimeKeepingSettings() {
+        val mode = V3RuntimeState.gameMode
+        val heatmap = V3RuntimeState.heatmapEnabled
+        val sfx = V3RuntimeState.audioSfxEnabled
+        val bgm = V3RuntimeState.audioBgmEnabled
+        val volume = V3RuntimeState.masterVolume
+        V3RuntimeState.resetAll()
+        V3RuntimeState.gameMode = mode
+        V3RuntimeState.heatmapEnabled = heatmap
+        V3RuntimeState.audioSfxEnabled = sfx
+        V3RuntimeState.audioBgmEnabled = bgm
+        V3RuntimeState.masterVolume = volume
+
+        inspectedItemIds.clear()
+    }
+
+    private fun forgetTile(coord: GridCoord) {
+        V3RuntimeState.workers.remove(coord)
+        V3RuntimeState.wasteByCoord.remove(coord)
+        V3RuntimeState.andonByCoord.remove(coord)
+    }
+
+    private fun triggerSurge() {
+        if (V3RuntimeState.gameMode != GameMode.EASY) qualitySystem.triggerInrushSurge()
+    }
+
+    // ------------------------------------------------------------------ V3 simulation hooks
+
+    /** Feeds the engine at most one fixed step per call, so V3 effects can wrap every step. */
+    private fun runSimulation(delta: Float, speed: Float) {
+        if (speed <= 0f) {
+            simulationEngine.update(delta)
+            return
+        }
+        val maxSlice = SimulationEngine.FIXED_STEP / speed
+        var remaining = delta
+        var guard = 0
+        while (remaining > 1.0e-6f && guard < MAX_SLICES) {
+            val slice = min(remaining, maxSlice)
+            routeDefectsAtQc()
+            val snapshots = grid.getAllMachines().map { prepareMachine(it) }
+            simulationEngine.update(slice)
+            snapshots.forEach { finishMachine(it) }
+            rollNewBeltItems()
+            remaining -= slice
+            guard++
+        }
+    }
+
+    private fun isHalted(machine: MachineEntity): Boolean {
+        if (!isProcessor(machine.type)) return false
+        if (V3RuntimeState.effectiveCycleMultiplier(machine.coord).isInfinite()) return true
+        return isGridDown() && machine.type.powerKw > 0f
+    }
+
+    private fun isGridDown(): Boolean {
+        val power = V3RuntimeState.powerV3
+        return !CheatFlags.infinitePower && power.isTripped && power.tripCooldownSec > 0f
+    }
+
+    private fun isProcessor(type: MachineType): Boolean =
+        type == MachineType.QC_STATION || type == MachineType.INCINERATOR ||
+            RecipeRegistry.getRecipesFor(type).isNotEmpty()
+
+    private fun prepareMachine(machine: MachineEntity): MachineSnapshot {
+        val halted = isHalted(machine)
+        val multiplier =
+            if (isProcessor(machine.type)) V3RuntimeState.effectiveCycleMultiplier(machine.coord) else 1f
+        val usesBufferOnly =
+            machine.type == MachineType.QC_STATION || machine.type == MachineType.INCINERATOR
+        val snapshot = MachineSnapshot(
+            machine = machine,
+            progress = machine.craftProgressSec,
+            crafting = machine.isCrafting,
+            inputTotal = machine.inputTotal(),
+            multiplier = multiplier,
+            halted = halted,
+            recipe = machine.activeRecipe,
+            stashedInput = if (halted && usesBufferOnly) HashMap(machine.inputBuffer) else null
+        )
+        if (halted) {
+            if (usesBufferOnly) {
+                machine.inputBuffer.clear()
+                machine.isCrafting = false
+            } else {
+                machine.activeRecipe = null
+            }
+        }
+        return snapshot
+    }
+
+    private fun finishMachine(s: MachineSnapshot) {
+        val machine = s.machine
+        if (s.halted) {
+            val stash = s.stashedInput
+            if (stash != null) {
+                for ((material, qty) in stash) {
+                    machine.inputBuffer[material] = (machine.inputBuffer[material] ?: 0) + qty
+                }
+                machine.isCrafting = s.crafting
+                machine.craftProgressSec = s.progress
+            } else {
+                machine.activeRecipe = s.recipe
+            }
+            val m = machine.metrics
+            m.status = BottleneckStatus.BOTTLENECK_RED
+            m.diagnosis =
+                if (isGridDown()) "Jaringan listrik trip: tunggu pendinginan."
+                else "Mesin rusak: lakukan perbaikan manual."
+            return
+        }
+
+        // Worker slowdown: shrink the progress gained during this step.
+        if (s.multiplier > 1f && machine.isCrafting) {
+            if (!s.crafting) {
+                machine.craftProgressSec /= s.multiplier
+            } else if (machine.craftProgressSec >= s.progress) {
+                machine.craftProgressSec = s.progress + (machine.craftProgressSec - s.progress) / s.multiplier
+            }
+        }
+
+        val completed =
+            (s.crafting && (!machine.isCrafting || machine.craftProgressSec < s.progress)) ||
+                (!s.crafting && !machine.isCrafting && machine.inputTotal() < s.inputTotal)
+        if (completed && RecipeRegistry.getRecipesFor(machine.type).isNotEmpty()) {
+            qualitySystem.registerMachineWaste(machine.coord, SOLID_WASTE_PER_CYCLE, LIQUID_WASTE_PER_CYCLE)
+        }
+    }
+
+    private fun rollNewBeltItems() {
+        val qcOutputs = grid.getAllMachines()
+            .filter { it.type == MachineType.QC_STATION }
+            .map { it.coord.step(it.facing) }
+            .toHashSet()
+        for (node in grid.getAllLogistics()) {
+            for (item in node.itemsOnBelt) {
+                if (item.material.tier <= 1 || !inspectedItemIds.add(item.id)) continue
+                // Items leaving a QC station have already passed inspection.
+                if (node.coord in qcOutputs) continue
+                rollItem(node.coord, item.id.toInt())
+            }
+        }
+    }
+
+    private fun rollItem(coord: GridCoord, itemId: Int) {
+        val countedBefore = V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems
+        val defective = qualitySystem.rollSixSigmaDefect(coord, itemId)
+        if (defective) V3RuntimeState.defectItemIds.add(itemId)
+        // Count here only if the quality system did not already count this roll.
+        if (V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems == countedBefore) {
+            if (defective) V3RuntimeState.totalDefectItems++ else V3RuntimeState.totalGoodItems++
+        }
+    }
+
+    /** A working QC station pulls defective items off its feeder belt and sends them to reject. */
+    private fun routeDefectsAtQc() {
+        for (node in grid.getAllLogistics()) {
+            val qc = node.targetMachine ?: continue
+            if (qc.type != MachineType.QC_STATION || isHalted(qc)) continue
+            if (!CheatFlags.infinitePower && !qc.hasPowerConnection) continue
+            val head = node.itemsOnBelt.firstOrNull() ?: continue
+            if (head.progress < QC_INTERCEPT_PROGRESS) continue
+            if (!V3RuntimeState.defectItemIds.remove(head.id.toInt())) continue
+
+            node.itemsOnBelt.removeAt(0)
+            node.itemsTransferredCount++
+            // An adjacent incinerator takes the reject; without one (or when full) it is scrapped.
+            Direction.values()
+                .mapNotNull { grid.getCell(qc.coord.step(it))?.machine }
+                .firstOrNull { it.type == MachineType.INCINERATOR }
+                ?.tryAcceptInput(head.material)
+        }
+    }
+
+    private fun refreshRuntimeState(delta: Float) {
+        stateTimerSec += delta
+        if (stateTimerSec < STATE_REFRESH_SEC) return
+        stateTimerSec = 0f
+
+        var bottlenecks = 0
+        for (machine in grid.getAllMachines()) {
+            // New production machines always get an operator so the 3D worker shows up at once.
+            if (isProcessor(machine.type) && !V3RuntimeState.workers.containsKey(machine.coord)) {
+                workforceSystem.assignWorker(machine.coord, WorkerType.HUMAN)
+            }
+            V3RuntimeState.andonByCoord[machine.coord] = workforceSystem.resolveAndonState(machine.coord)
+            if (machine.metrics.status == BottleneckStatus.BOTTLENECK_RED) bottlenecks++
+        }
+        V3RuntimeState.andonByCoord.keys.retainAll { grid.getCell(it)?.machine != null }
+        V3RuntimeState.activeBottleneckCount = bottlenecks
+
+        val liveIds = HashSet<Long>()
+        for (node in grid.getAllLogistics()) {
+            for (item in node.itemsOnBelt) liveIds.add(item.id)
+        }
+        inspectedItemIds.retainAll(liveIds)
+        val liveShortIds = liveIds.mapTo(HashSet<Int>()) { it.toInt() }
+        V3RuntimeState.defectItemIds.retainAll(liveShortIds)
+    }
+
+    // ------------------------------------------------------------------ world interaction
+
+    private fun handleWorldTap(coord: GridCoord) {
+        if (!ready) return
+        hud.dismissGuide()
+        val cell = grid.getCell(coord) ?: return
+        val occupied = cell.machine != null || cell.logistics != null
+        val buildType = hud.selectedBuildType
+        when {
+            occupied -> showEditMode(coord)
+            buildType != null -> showPreviewMode(coord, buildType)
+            else -> clearTileFocus()
+        }
+    }
+
+    private fun showPreviewMode(coord: GridCoord, type: MachineType) {
+        if (inspectorPanel.isOpen) inspectorPanel.hide()
+        editCoord = null
+        pendingCoord = coord
+        worldRenderer.dragGhostPath = emptyList()
+        worldRenderer.powerCoverageTiles = emptyList()
+        worldRenderer.selectedTile = coord
+        worldRenderer.ghost = GhostPreview(type, coord, hud.currentBuildDirection, grid.canPlace(coord))
+        actionOverlay.showPreview(coord, anchorHeightFor(type))
+        hud.updateSelectedTile(coord, false)
+    }
+
+    private fun showEditMode(coord: GridCoord) {
+        if (inspectorPanel.isOpen) inspectorPanel.hide()
+        pendingCoord = null
+        editCoord = coord
+        worldRenderer.ghost = null
+        worldRenderer.dragGhostPath = emptyList()
+        worldRenderer.selectedTile = coord
+        updatePowerOverlay(coord)
+        actionOverlay.showEdit(coord, anchorHeightAt(coord))
+        hud.updateSelectedTile(coord, true)
+    }
+
+    private fun clearTileFocus() {
+        if (!ready) return
+        if (inspectorPanel.isOpen) inspectorPanel.hide()
+        pendingCoord = null
+        editCoord = null
+        worldRenderer.ghost = null
+        worldRenderer.selectedTile = null
+        worldRenderer.powerCoverageTiles = emptyList()
+        actionOverlay.hide()
+        hud.updateSelectedTile(null, false)
+    }
+
+    private fun onPillRotate() {
+        val pending = pendingCoord
+        val edit = editCoord
+        if (pending != null) {
+            val type = hud.selectedBuildType ?: return
+            val next = hud.currentBuildDirection.nextClockwise()
+            hud.currentBuildDirection = next
+            worldRenderer.ghost = GhostPreview(type, pending, next, grid.canPlace(pending))
+        } else if (edit != null) {
+            grid.rotateBuilding(edit)
+        }
+    }
+
+    private fun onPillBuild() {
+        val coord = pendingCoord ?: return
+        val type = hud.selectedBuildType ?: return
+        if (grid.placeBuilding(coord, type, hud.currentBuildDirection)) {
+            forgetTile(coord)
+            // Default operator so the 3D worker appears next to the new machine immediately.
+            if (isProcessor(type) && grid.getCell(coord)?.machine != null) {
+                workforceSystem.assignWorker(coord, WorkerType.HUMAN)
+            }
+            audioEngine.playBuildSfx()
+            if (type.powerKw > 0f) triggerSurge()
+        }
+        pendingCoord = null
+        worldRenderer.ghost = null
+        worldRenderer.selectedTile = null
+        actionOverlay.hide()
+        hud.updateSelectedTile(null, false)
+        updatePowerOverlay(coord)
+    }
+
+    private fun onPillInfo() {
+        val coord = editCoord ?: return
+        actionOverlay.hide()
+        openInspectorFor(coord)
+    }
+
+    private fun onPillDelete() {
+        val coord = editCoord ?: return
+        if (inspectorPanel.isOpen) inspectorPanel.hide()
+        if (grid.removeBuilding(coord)) forgetTile(coord)
+        clearTileFocus()
+    }
+
+    // ------------------------------------------------------------------ conveyor finger drag
+
+    private fun beltTypeOrNull(): MachineType? {
+        val type = hud.selectedBuildType
+        return if (type == MachineType.CONVEYOR || type == MachineType.FAST_CONVEYOR) type else null
+    }
+
+    private fun handleDragUpdated(path: List<GridCoord>) {
+        if (!ready) return
+        val type = beltTypeOrNull()
+        if (type == null || path.isEmpty()) {
+            worldRenderer.dragGhostPath = emptyList()
+            if (pendingCoord == null) worldRenderer.ghost = null
+            return
+        }
+        val directed = directedPath(path)
+        worldRenderer.dragGhostPath = directed
+        if (path.size >= 2) {
+            if (pendingCoord != null || editCoord != null) clearTileFocus()
+            // The renderer picks the express belt model for the drag preview from the ghost type.
+            worldRenderer.ghost =
+                if (type == MachineType.FAST_CONVEYOR) GhostPreview(type, directed[0].first, directed[0].second, true)
+                else null
+        } else if (pendingCoord == null) {
+            worldRenderer.ghost = null
+        }
+    }
+
+    private fun handleDragCommitted(path: List<GridCoord>) {
+        if (!ready) return
+        worldRenderer.dragGhostPath = emptyList()
+        val type = beltTypeOrNull()
+        if (type == null || path.isEmpty()) {
+            if (pendingCoord == null) worldRenderer.ghost = null
+            return
+        }
+        if (path.size == 1) {
+            handleWorldTap(path[0])
+            return
+        }
+        clearTileFocus()
+        grid.placeConveyorPath(path, type)
+        audioEngine.playBuildSfx()
+    }
+
+    private fun directedPath(path: List<GridCoord>): List<Pair<GridCoord, Direction>> {
+        val result = ArrayList<Pair<GridCoord, Direction>>(path.size)
+        var travel = hud.currentBuildDirection
+        for (i in path.indices) {
+            if (i + 1 < path.size) travel = directionBetween(path[i], path[i + 1], travel)
+            result.add(Pair(path[i], travel))
+        }
+        return result
+    }
+
+    private fun directionBetween(from: GridCoord, to: GridCoord, fallback: Direction): Direction {
+        val dx = to.x - from.x
+        val dz = to.z - from.z
+        return when {
+            dx > 0 -> Direction.EAST
+            dx < 0 -> Direction.WEST
+            dz > 0 -> Direction.SOUTH
+            dz < 0 -> Direction.NORTH
+            else -> fallback
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private fun anchorHeightFor(type: MachineType): Float =
+        worldRenderer.modelFactory.getMachineHeight(type) + 0.2f
+
+    private fun anchorHeightAt(coord: GridCoord): Float {
+        val cell = grid.getCell(coord)
+        val type = cell?.machine?.type ?: cell?.logistics?.type ?: return 1f
+        return anchorHeightFor(type)
+    }
+
+    private fun updatePowerOverlay(coord: GridCoord) {
+        val cell = grid.getCell(coord)
+        val type = cell?.machine?.type ?: cell?.logistics?.type
+        val radius = when (type) {
+            MachineType.SUBSTATION -> 9
+            MachineType.POWER_GENERATOR, MachineType.SOLAR_ARRAY, MachineType.POWER_POLE -> 5
+            else -> 0
+        }
+        if (radius > 0) {
+            val tiles = ArrayList<GridCoord>()
+            for (x in (coord.x - radius)..(coord.x + radius)) {
+                for (z in (coord.z - radius)..(coord.z + radius)) {
+                    val c = GridCoord(x, z)
+                    if (grid.isValid(c)) tiles.add(c)
+                }
+            }
+            worldRenderer.powerCoverageTiles = tiles
+        } else {
+            worldRenderer.powerCoverageTiles = emptyList()
+        }
+    }
+
+    private fun openInspectorFor(coord: GridCoord) {
+        val cell = grid.getCell(coord) ?: return
+        val machine = cell.machine
+        val node = cell.logistics
+
+        if (machine != null) {
+            inspectorPanel.show(
+                provider = {
+                    if (grid.getCell(coord)?.machine !== machine) {
+                        null
+                    } else {
+                        val m = machine.metrics
+                        val recipeName = machine.activeRecipe?.output?.displayName ?: "Utilitas"
+                        InspectorSnapshot(
+                            machineName = "${machine.type.displayName} ($recipeName)",
+                            coord = coord,
+                            status = toInspectorStatus(m.status),
+                            standardCycleSeconds = m.standardCycleTime,
+                            actualCycleSeconds = m.actualCycleTime,
+                            motionTransferSeconds = null,
+                            utilizationPercent = m.utilizationRate,
+                            oeePercent = m.oeeScore,
+                            switchAction = if (RecipeRegistry.getRecipesFor(machine.type).size > 1) {
+                                InspectorSwitch.RECIPE
+                            } else {
+                                InspectorSwitch.NONE
+                            },
+                            diagnosis = m.diagnosis
+                        )
+                    }
+                },
+                onSwitch = { machine.cycleNextRecipe() }
+            )
+        } else if (node != null) {
+            inspectorPanel.show(
+                provider = {
+                    if (grid.getCell(coord)?.logistics !== node) {
+                        null
+                    } else {
+                        val m = node.metrics
+                        val label = if (node.type == MachineType.STORAGE_IN) {
+                            "${node.type.displayName} [${node.selectedSourceMaterial.displayName}]"
+                        } else {
+                            "${node.type.displayName} (Barang: ${node.itemsTransferredCount})"
+                        }
+                        InspectorSnapshot(
+                            machineName = label,
+                            coord = coord,
+                            status = toInspectorStatus(m.status),
+                            standardCycleSeconds = m.standardCycleTime,
+                            actualCycleSeconds = m.actualCycleTime,
+                            motionTransferSeconds = m.transferTimeSec,
+                            utilizationPercent = m.utilizationRate,
+                            oeePercent = m.oeeScore,
+                            switchAction = if (node.type == MachineType.STORAGE_IN) {
+                                InspectorSwitch.RAW_MATERIAL
+                            } else {
+                                InspectorSwitch.NONE
+                            },
+                            diagnosis = m.diagnosis
+                        )
+                    }
+                },
+                onSwitch = {
+                    if (node.type == MachineType.STORAGE_IN) {
+                        val nextIdx = (rawMaterials.indexOf(node.selectedSourceMaterial) + 1) % rawMaterials.size
+                        node.selectedSourceMaterial = rawMaterials[nextIdx]
+                    }
+                }
+            )
+        } else {
+            inspectorPanel.hide()
+        }
+    }
+
+    private fun toInspectorStatus(status: BottleneckStatus): InspectorStatus = when (status) {
+        BottleneckStatus.BALANCED_GREEN -> InspectorStatus.BALANCED_GREEN
+        BottleneckStatus.STARVED_YELLOW -> InspectorStatus.STARVED_YELLOW
+        BottleneckStatus.BOTTLENECK_RED -> InspectorStatus.BOTTLENECK_RED
+        BottleneckStatus.NO_POWER_GRAY -> InspectorStatus.NO_POWER_GRAY
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    override fun resize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        lastWidth = width
+        lastHeight = height
+        loadingViewport.update(width, height, true)
+        stage.viewport.update(width, height, true)
+        cameraController.resize(width, height)
+        if (ready) {
+            worldRenderer.resize(width, height)
+            modMenu.resize(width, height)
+        }
+    }
+
+    override fun render() {
+        val delta = Gdx.graphics.deltaTime.coerceAtMost(0.1f)
+
+        if (!ready) {
+            renderLoading(delta)
+            if (assetsDone && displayProgress >= 1f) {
+                loadingHoldSec += delta
+                // Hold the full bar for a moment, then build the V4 world.
+                if (loadingHoldSec >= LOADING_HOLD_SEC) finishInitialization()
+            }
+            return
+        }
+
+        val speed = CheatFlags.simSpeedMultiplier.coerceAtLeast(0f)
+        val simDelta = delta * speed
+        renderTimeSec += delta
+
+        // 1. V3 systems
+        workforceSystem.update(simDelta)
+        qualitySystem.update(
+            simDelta,
+            simulationEngine.totalPowerGeneratedKw,
+            simulationEngine.totalPowerConsumedKw
+        )
+
+        // 2. Simulation with worker, waste and Six Sigma effects
+        runSimulation(delta, speed)
+        refreshRuntimeState(delta)
+
+        // 3. Render 3D world directly to the default backbuffer so DirectionalShadowLight FBO restores cleanly.
+        worldRenderer.render(delta, grid.getAllMachines(), grid.getAllLogistics(), renderTimeSec)
+        environmentRenderer.updateAndRender(delta, cameraController.camera, grid)
+
+        // 4. Audio
+        audioEngine.update(delta, cameraController.camera.position, grid)
+
+        // 5. Off-screen 3D preview must be drawn before the stage batch begins.
+        hud.renderPreview(delta)
+
+        stage.act(delta)
+        stage.draw()
+    }
+
+    override fun pause() {
+        if (ready && autosaveAllowed) LayoutSaveAndTemplates.saveLayout(grid)
+    }
+
+    override fun dispose() {
+        Gdx.input.inputProcessor = null
+        if (ready) {
+            audioEngine.dispose()
+            modMenu.dispose()
+            environmentRenderer.dispose()
+            worldRenderer.dispose()
+        }
+        v4Assets.dispose()
+        loadingShapes.dispose()
+        loadingBatch.dispose()
+        loadingFont.dispose()
+        stage.dispose()
+        skin.dispose()
+    }
+
+    private companion object {
+        const val TAG = "FactoryGameMain"
+        const val MAX_SLICES = 240
+        const val STATE_REFRESH_SEC = 0.2f
+        const val QC_INTERCEPT_PROGRESS = 0.75f
+        const val SOLID_WASTE_PER_CYCLE = 0.5f
+        const val LIQUID_WASTE_PER_CYCLE = 0.25f
+        const val LOADING_HOLD_SEC = 0.2f
+        const val GRID_SPACING = 64f
+        const val BAR_SEGMENTS = 20
+        val LOADING_TIPS = listOf(
+            "Seimbangkan beban lini produksi untuk menaikkan OEE.",
+            "Pekerja Robotik tidak lelah, tetapi bisa mengalami kerusakan.",
+            "Stasiun QC memisahkan produk cacat sebelum mencapai gudang.",
+            "Pasang pembangkit listrik sebelum menambah mesin baru.",
+            "Aktifkan heatmap untuk menemukan titik kemacetan."
+        )
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/ui/HudSkinFactory.kt
+================================================================================
+package com.factorysim.endfield.ui
+
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.Pixmap
+import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.graphics.g2d.Batch
+import com.badlogic.gdx.graphics.g2d.BitmapFont
+import com.badlogic.gdx.graphics.g2d.NinePatch
+import com.badlogic.gdx.graphics.g2d.TextureRegion
+import com.badlogic.gdx.scenes.scene2d.ui.Label
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
+import com.badlogic.gdx.scenes.scene2d.ui.Skin
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton
+import com.badlogic.gdx.scenes.scene2d.ui.Window
+import com.badlogic.gdx.scenes.scene2d.utils.BaseDrawable
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable
+import com.badlogic.gdx.scenes.scene2d.utils.NinePatchDrawable
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable
+import com.factorysim.endfield.core.UiThemeState
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** Draws the light or dark variant depending on [UiThemeState.isDarkTheme], so a theme switch is instant. */
+class ThemedDrawable(private val light: Drawable, private val dark: Drawable) : BaseDrawable() {
+    init {
+        leftWidth = light.leftWidth
+        rightWidth = light.rightWidth
+        topHeight = light.topHeight
+        bottomHeight = light.bottomHeight
+        minWidth = light.minWidth
+        minHeight = light.minHeight
+    }
+
+    override fun draw(batch: Batch, x: Float, y: Float, width: Float, height: Float) {
+        val target = if (UiThemeState.isDarkTheme) dark else light
+        target.draw(batch, x, y, width, height)
+    }
+}
+
+object HudSkinFactory {
+
+    private const val DENSITY = 2f
+    private const val BODY_SCALE = 1.5f
+    private const val SMALL_SCALE = 1.2f
+    private const val TITLE_SCALE = 1.9f
+
+    val pastelNames: List<String> = listOf("sage", "peach", "sky", "lavender", "coral")
+
+    private val pastelHex: Map<String, String> = mapOf(
+        "sage" to "B7D3AFFF",
+        "peach" to "F6C7A4FF",
+        "sky" to "AFD3EEFF",
+        "lavender" to "CEC2EEFF",
+        "coral" to "F2AEB2FF"
+    )
+
+    private class GlassSpec(
+        val top: Color,
+        val mid: Color,
+        val bottom: Color,
+        val outline: Color,
+        val outlinePx: Float,
+        val inner: Color,
+        val specular: Color,
+        val shadow: Color
+    )
+
+    private class Acc {
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        var a = 0f
+
+        fun reset() {
+            r = 0f
+            g = 0f
+            b = 0f
+            a = 0f
+        }
+
+        /** Premultiplied accumulation of a straight-alpha colour on top of the current result. */
+        fun over(cr: Float, cg: Float, cb: Float, ca: Float) {
+            if (ca <= 0f) return
+            val inv = 1f - ca
+            r = cr * ca + r * inv
+            g = cg * ca + g * inv
+            b = cb * ca + b * inv
+            a = ca + a * inv
+        }
+    }
+
+    private class Parts(val light: NinePatchDrawable, val dark: NinePatchDrawable) {
+        fun themed(): ThemedDrawable = ThemedDrawable(light, dark)
+
+        fun pressed(): ThemedDrawable {
+            val tint = Color(0.86f, 0.86f, 0.88f, 1f)
+            return ThemedDrawable(light.tint(tint), dark.tint(tint))
+        }
+    }
+
+    fun create(): Skin {
+        val skin = Skin()
+
+        val body = newFont(BODY_SCALE)
+        val small = newFont(SMALL_SCALE)
+        val title = newFont(TITLE_SCALE)
+        skin.add("font-body", body)
+        skin.add("font-small", small)
+        skin.add("font-title", title)
+
+        val text = Color.valueOf("1F242DFF")
+        val muted = Color.valueOf("626A76FF")
+        val alert = Color.valueOf("C2373EFF")
+        val ink = Color.valueOf("1F242DFF")
+        skin.add("text", text, Color::class.java)
+        skin.add("muted", muted, Color::class.java)
+        skin.add("alert", alert, Color::class.java)
+        skin.add("ink", ink, Color::class.java)
+
+        val whitePixmap = Pixmap(4, 4, Pixmap.Format.RGBA8888)
+        whitePixmap.setColor(1f, 1f, 1f, 1f)
+        whitePixmap.fill()
+        val whiteTexture = Texture(whitePixmap)
+        whitePixmap.dispose()
+        skin.add("white-texture", whiteTexture)
+        val white = TextureRegionDrawable(TextureRegion(whiteTexture))
+        skin.add("white", white, Drawable::class.java)
+        skin.add(
+            "divider",
+            ThemedDrawable(
+                white.tint(Color(0.12f, 0.1f, 0.07f, 0.14f)),
+                white.tint(Color(1f, 1f, 1f, 0.16f))
+            ),
+            Drawable::class.java
+        )
+
+        val panel = parts(skin, "panel", panelSpec(false, false), panelSpec(true, false), 26f, 14f, 3f, true, 16f, 8f)
+        val panelStrong = parts(skin, "panel-strong", panelSpec(false, true), panelSpec(true, true), 26f, 14f, 3f, true, 16f, 8f)
+        val panelSlim = parts(skin, "panel-slim", panelSpec(false, false), panelSpec(true, false), 22f, 12f, 3f, true, 12f, 2f)
+        skin.add("panel", panel.themed(), Drawable::class.java)
+        skin.add("panel-strong", panelStrong.themed(), Drawable::class.java)
+        skin.add("panel-slim", panelSlim.themed(), Drawable::class.java)
+
+        val pillNeutral = parts(skin, "pill-neutral", neutralSpec(false), neutralSpec(true), 24f, 6f, 2f, true, 14f, 4f)
+        val chipNeutral = parts(skin, "chip-neutral", neutralSpec(false), neutralSpec(true), 15f, 1.5f, 0f, false, 12f, 5f)
+        skin.add("pill-neutral", pillNeutral.themed(), Drawable::class.java)
+
+        val pills = HashMap<String, Parts>()
+        val chips = HashMap<String, Parts>()
+        for (name in pastelNames) {
+            val base = Color.valueOf(pastelHex.getValue(name))
+            val pill = parts(
+                skin, "pill-$name", pastelSpec(base, false, false), pastelSpec(base, true, false),
+                24f, 6f, 2f, true, 14f, 4f
+            )
+            val chip = parts(
+                skin, "chip-$name", pastelSpec(base, false, false), pastelSpec(base, true, false),
+                15f, 1.5f, 0f, false, 12f, 5f
+            )
+            val cardOff = parts(
+                skin, "card-$name", pastelSpec(base, false, false), pastelSpec(base, true, false),
+                20f, 8f, 2f, true, 10f, 6f
+            )
+            val cardOn = parts(
+                skin, "card-$name-on", pastelSpec(base, false, true), pastelSpec(base, true, true),
+                20f, 8f, 2f, true, 10f, 6f
+            )
+            pills[name] = pill
+            chips[name] = chip
+            skin.add("pill-$name", pill.themed(), Drawable::class.java)
+            skin.add("card-$name", cardOff.themed(), Drawable::class.java)
+            skin.add("card-$name-on", cardOn.themed(), Drawable::class.java)
+        }
+
+        skin.add("default", Label.LabelStyle(body, text))
+        skin.add("small", Label.LabelStyle(small, text))
+        skin.add("muted", Label.LabelStyle(small, muted))
+        skin.add("title", Label.LabelStyle(title, text))
+        skin.add("alert", Label.LabelStyle(body, alert))
+        skin.add("ink", Label.LabelStyle(body, ink))
+        skin.add("ink-small", Label.LabelStyle(small, ink))
+
+        for (name in pastelNames) {
+            val style = Label.LabelStyle(small, ink)
+            style.background = chips.getValue(name).themed()
+            skin.add("chip-$name", style)
+        }
+        val neutralChipStyle = Label.LabelStyle(small, text)
+        neutralChipStyle.background = chipNeutral.themed()
+        skin.add("chip-neutral", neutralChipStyle)
+
+        skin.add("badge-green", Label.LabelStyle(skin.get("chip-sage", Label.LabelStyle::class.java)))
+        skin.add("badge-yellow", Label.LabelStyle(skin.get("chip-peach", Label.LabelStyle::class.java)))
+        skin.add("badge-red", Label.LabelStyle(skin.get("chip-coral", Label.LabelStyle::class.java)))
+        skin.add("badge-gray", Label.LabelStyle(skin.get("chip-neutral", Label.LabelStyle::class.java)))
+
+        val defaultButton = TextButton.TextButtonStyle()
+        defaultButton.font = body
+        defaultButton.fontColor = text
+        defaultButton.up = pillNeutral.themed()
+        defaultButton.down = pillNeutral.pressed()
+        skin.add("default", defaultButton)
+
+        val toggleButton = TextButton.TextButtonStyle(defaultButton)
+        toggleButton.checked = pills.getValue("sage").themed()
+        toggleButton.checkedDown = pills.getValue("sage").pressed()
+        toggleButton.checkedFontColor = ink
+        skin.add("toggle", toggleButton)
+
+        val tabButton = TextButton.TextButtonStyle(defaultButton)
+        tabButton.checked = pills.getValue("sky").themed()
+        tabButton.checkedDown = pills.getValue("sky").pressed()
+        tabButton.checkedFontColor = ink
+        skin.add("tab", tabButton)
+
+        val miniButton = TextButton.TextButtonStyle()
+        miniButton.font = small
+        miniButton.fontColor = text
+        miniButton.up = chipNeutral.themed()
+        miniButton.down = chipNeutral.pressed()
+        miniButton.checked = chips.getValue("sage").themed()
+        miniButton.checkedDown = chips.getValue("sage").pressed()
+        miniButton.checkedFontColor = ink
+        skin.add("mini", miniButton)
+
+        val miniTab = TextButton.TextButtonStyle(miniButton)
+        miniTab.checked = chips.getValue("sky").themed()
+        miniTab.checkedDown = chips.getValue("sky").pressed()
+        miniTab.checkedFontColor = ink
+        skin.add("mini-tab", miniTab)
+
+        for (name in pastelNames) {
+            val style = TextButton.TextButtonStyle()
+            style.font = body
+            style.fontColor = ink
+            style.up = pills.getValue(name).themed()
+            style.down = pills.getValue(name).pressed()
+            skin.add("pill-$name", style)
+        }
+        skin.add("danger", TextButton.TextButtonStyle(skin.get("pill-coral", TextButton.TextButtonStyle::class.java)))
+
+        skin.add("default", ScrollPane.ScrollPaneStyle())
+        skin.add("default", Window.WindowStyle(body, text, panel.themed()))
+
+        applyTheme(skin, UiThemeState.isDarkTheme)
+        return skin
+    }
+
+    /**
+     * Live theme switch. Drawables follow [UiThemeState] by themselves; the shared colour
+     * objects used by label and button styles are recoloured in place here.
+     */
+    fun applyTheme(skin: Skin, isDark: Boolean) {
+        UiThemeState.isDarkTheme = isDark
+        skin.get("text", Color::class.java).set(Color.valueOf(if (isDark) "F5F2EBFF" else "1F242DFF"))
+        skin.get("muted", Color::class.java).set(Color.valueOf(if (isDark) "A8AEB8FF" else "626A76FF"))
+        skin.get("alert", Color::class.java).set(Color.valueOf(if (isDark) "FF9A9FFF" else "C2373EFF"))
+    }
+
+    private fun newFont(scale: Float): BitmapFont {
+        val font = BitmapFont()
+        font.data.setScale(scale)
+        font.setUseIntegerPositions(false)
+        font.region.texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+        return font
+    }
+
+    // ------------------------------------------------------------------ colour helpers
+
+    private fun alpha(c: Color, a: Float): Color = Color(c.r, c.g, c.b, a)
+
+    private fun lighten(c: Color, t: Float): Color =
+        Color(c.r + (1f - c.r) * t, c.g + (1f - c.g) * t, c.b + (1f - c.b) * t, c.a)
+
+    private fun darken(c: Color, t: Float): Color =
+        Color(c.r * (1f - t), c.g * (1f - t), c.b * (1f - t), c.a)
+
+    private fun mixColor(a: Color, b: Color, t: Float): Color = Color(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t
+    )
+
+    // ------------------------------------------------------------------ glass specs
+
+    private fun panelSpec(dark: Boolean, strong: Boolean): GlassSpec =
+        if (!dark) {
+            GlassSpec(
+                top = Color.valueOf(if (strong) "FFFFFFF5" else "FEFCF9EC"),
+                mid = Color.valueOf(if (strong) "FAF8F4F3" else "F8F6F2D8"),
+                bottom = Color.valueOf(if (strong) "F2EEE8F0" else "F1EDE6D2"),
+                outline = Color.valueOf("B6AC9C70"),
+                outlinePx = 2f,
+                inner = Color.valueOf("FFFFFFE0"),
+                specular = Color.valueOf("FFFFFFF2"),
+                shadow = Color.valueOf("3A2E1E3A")
+            )
+        } else {
+            GlassSpec(
+                top = Color.valueOf(if (strong) "2C323EF3" else "2A303CE6"),
+                mid = Color.valueOf(if (strong) "1D2129F2" else "1B1F27D8"),
+                bottom = Color.valueOf(if (strong) "14171EF2" else "13161CDC"),
+                outline = Color.valueOf("0000009A"),
+                outlinePx = 2f,
+                inner = Color.valueOf("FFFFFF26"),
+                specular = Color.valueOf("FFFFFFA0"),
+                shadow = Color.valueOf("000000A0")
+            )
+        }
+
+    private fun neutralSpec(dark: Boolean): GlassSpec =
+        if (!dark) {
+            GlassSpec(
+                top = Color.valueOf("FFFFFFF2"),
+                mid = Color.valueOf("FBF9F5E8"),
+                bottom = Color.valueOf("EEEAE3E4"),
+                outline = Color.valueOf("B6AC9C66"),
+                outlinePx = 2f,
+                inner = Color.valueOf("FFFFFFE6"),
+                specular = Color.valueOf("FFFFFFF2"),
+                shadow = Color.valueOf("3A2E1E30")
+            )
+        } else {
+            GlassSpec(
+                top = Color.valueOf("3B4252EA"),
+                mid = Color.valueOf("2B313CE4"),
+                bottom = Color.valueOf("1F242DE4"),
+                outline = Color.valueOf("00000090"),
+                outlinePx = 2f,
+                inner = Color.valueOf("FFFFFF2E"),
+                specular = Color.valueOf("FFFFFFA6"),
+                shadow = Color.valueOf("00000090")
+            )
+        }
+
+    private fun pastelSpec(base: Color, dark: Boolean, selected: Boolean): GlassSpec =
+        if (!dark) {
+            GlassSpec(
+                top = alpha(lighten(base, 0.42f), 0.97f),
+                mid = alpha(base, 0.95f),
+                bottom = alpha(darken(base, 0.07f), 0.96f),
+                outline = if (selected) alpha(darken(base, 0.55f), 0.95f) else alpha(darken(base, 0.25f), 0.55f),
+                outlinePx = if (selected) 5f else 2f,
+                inner = Color(1f, 1f, 1f, 0.7f),
+                specular = Color(1f, 1f, 1f, 0.95f),
+                shadow = Color(0.23f, 0.18f, 0.12f, 0.24f)
+            )
+        } else {
+            val deep = darken(base, 0.2f)
+            GlassSpec(
+                top = alpha(lighten(deep, 0.2f), 0.96f),
+                mid = alpha(deep, 0.94f),
+                bottom = alpha(darken(deep, 0.12f), 0.96f),
+                outline = if (selected) alpha(lighten(base, 0.35f), 0.98f) else Color(0f, 0f, 0f, 0.4f),
+                outlinePx = if (selected) 5f else 2f,
+                inner = Color(1f, 1f, 1f, 0.32f),
+                specular = Color(1f, 1f, 1f, 0.8f),
+                shadow = Color(0f, 0f, 0f, 0.55f)
+            )
+        }
+
+    // ------------------------------------------------------------------ glass renderer
+
+    private fun parts(
+        skin: Skin,
+        key: String,
+        light: GlassSpec,
+        dark: GlassSpec,
+        radius: Float,
+        margin: Float,
+        dy: Float,
+        shadow: Boolean,
+        padH: Float,
+        padV: Float
+    ): Parts = Parts(
+        patch(skin, "$key-light", light, radius, margin, dy, shadow, padH, padV),
+        patch(skin, "$key-dark", dark, radius, margin, dy, shadow, padH, padV)
+    )
+
+    private fun smooth(e0: Float, e1: Float, x: Float): Float {
+        val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun sdf(x: Float, y: Float, flat: Float, r: Float): Float {
+        val qx = abs(x) - flat
+        val qy = abs(y) - flat
+        val ox = max(qx, 0f)
+        val oy = max(qy, 0f)
+        return sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0f) - r
+    }
+
+    private fun channel(v: Float): Int = (v.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+
+    /**
+     * Rasterises one frosted-glass rounded rectangle (signed distance field) into a nine-patch:
+     * vertical gradient fill, outline, inner border, luminous top specular line, faint bottom rim
+     * light and a soft drop shadow. Rendered at [DENSITY] texels per UI unit for crisp edges.
+     */
+    private fun patch(
+        skin: Skin,
+        key: String,
+        spec: GlassSpec,
+        radius: Float,
+        margin: Float,
+        dy: Float,
+        shadow: Boolean,
+        padH: Float,
+        padV: Float
+    ): NinePatchDrawable {
+        val r = radius * DENSITY
+        val m = margin * DENSITY
+        val drop = dy * DENSITY
+        val split = ceil(m + r).toInt() + 1
+        val size = split * 2 + 2
+        val half = size * 0.5f
+        val flat = half - m - r
+        val blur = max(2f, m - drop - 1f)
+        val gradSpan = max(1f, split - m)
+        val ow = spec.outlinePx
+        val acc = Acc()
+
+        val pixmap = Pixmap(size, size, Pixmap.Format.RGBA8888)
+        pixmap.setBlending(Pixmap.Blending.None)
+
+        for (py in 0 until size) {
+            val yy = py + 0.5f
+            val fy = yy - half
+            val row = when {
+                yy < split -> mixColor(spec.top, spec.mid, ((yy - m) / gradSpan).coerceIn(0f, 1f))
+                yy > size - split -> mixColor(spec.mid, spec.bottom, ((yy - (size - split)) / gradSpan).coerceIn(0f, 1f))
+                else -> spec.mid
+            }
+            for (px in 0 until size) {
+                val fx = px + 0.5f - half
+                val d = sdf(fx, fy, flat, r)
+                val cov = (0.5f - d).coerceIn(0f, 1f)
+                acc.reset()
+
+                if (shadow && cov < 1f) {
+                    val ds = sdf(fx, fy - drop, flat, r)
+                    val s = smooth(-blur * 0.35f, blur, ds)
+                    val sa = spec.shadow.a * (1f - s) * (1f - s) * (1f - cov)
+                    acc.over(spec.shadow.r, spec.shadow.g, spec.shadow.b, sa)
+                }
+
+                if (cov > 0f) {
+                    acc.over(row.r, row.g, row.b, row.a * cov)
+
+                    if (d > -ow) {
+                        val band = smooth(-ow, -ow * 0.35f, d)
+                        acc.over(spec.outline.r, spec.outline.g, spec.outline.b, spec.outline.a * band * cov)
+                    }
+
+                    val innerRing = (1f - abs(d + (ow + 2.5f)) / 2.2f).coerceIn(0f, 1f)
+                    if (innerRing > 0f) {
+                        acc.over(spec.inner.r, spec.inner.g, spec.inner.b, spec.inner.a * innerRing * cov)
+                    }
+
+                    if (d > -(ow + 16f)) {
+                        val gx = sdf(fx + 1f, fy, flat, r) - sdf(fx - 1f, fy, flat, r)
+                        val gy = sdf(fx, fy + 1f, flat, r) - sdf(fx, fy - 1f, flat, r)
+                        val len = sqrt(gx * gx + gy * gy)
+                        if (len > 0.0001f) {
+                            val ny = gy / len
+                            val up = max(0f, -ny)
+                            val down = max(0f, ny)
+                            val line = (1f - abs(d + (ow + 3.5f)) / 1.7f).coerceIn(0f, 1f)
+                            val glow = (1f - abs(d + (ow + 7f)) / 8f).coerceIn(0f, 1f)
+                            val upPow = up * up * sqrt(up)
+                            val sa = spec.specular.a * (line * upPow + 0.22f * glow * up * up)
+                            acc.over(spec.specular.r, spec.specular.g, spec.specular.b, sa.coerceIn(0f, 1f))
+                            val rim = (1f - abs(d + (ow + 2f)) / 2f).coerceIn(0f, 1f)
+                            val rimA = spec.specular.a * 0.28f * rim * down * down * down
+                            acc.over(spec.specular.r, spec.specular.g, spec.specular.b, rimA)
+                        }
+                    }
+                }
+
+                val packed = if (acc.a > 0.002f) {
+                    val inv = 1f / acc.a
+                    (channel(acc.r * inv) shl 24) or
+                        (channel(acc.g * inv) shl 16) or
+                        (channel(acc.b * inv) shl 8) or
+                        channel(acc.a)
+                } else {
+                    0
+                }
+                pixmap.drawPixel(px, py, packed)
+            }
+        }
+
+        val texture = Texture(pixmap)
+        pixmap.dispose()
+        texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+        skin.add(key, texture)
+
+        val ninePatch = NinePatch(texture, split, split, split, split)
+        ninePatch.scale(1f / DENSITY, 1f / DENSITY)
+        val drawable = NinePatchDrawable(ninePatch)
+        drawable.leftWidth = margin + padH
+        drawable.rightWidth = margin + padH
+        drawable.topHeight = margin + padV
+        drawable.bottomHeight = margin + padV
+        return drawable
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/ui/MachineInspectorPanel.kt
+================================================================================
+package com.factorysim.endfield.ui
+
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.g2d.BitmapFont
+import com.badlogic.gdx.math.Interpolation
+import com.badlogic.gdx.scenes.scene2d.InputEvent
+import com.badlogic.gdx.scenes.scene2d.InputListener
+import com.badlogic.gdx.scenes.scene2d.Touchable
+import com.badlogic.gdx.scenes.scene2d.actions.Actions
+import com.badlogic.gdx.scenes.scene2d.ui.Image
+import com.badlogic.gdx.scenes.scene2d.ui.Label
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
+import com.badlogic.gdx.scenes.scene2d.ui.Skin
+import com.badlogic.gdx.scenes.scene2d.ui.Table
+import com.badlogic.gdx.utils.Align
+import com.factorysim.endfield.core.AndonState
+import com.factorysim.endfield.core.GameMode
+import com.factorysim.endfield.core.V3RuntimeState
+import com.factorysim.endfield.core.WorkerAssignment
+import com.factorysim.endfield.core.WorkerType
+import com.factorysim.endfield.world.GridCoord
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+enum class InspectorStatus(val styleName: String, val label: String) {
+    BALANCED_GREEN("badge-green", "Seimbang"),
+    STARVED_YELLOW("badge-yellow", "Kekurangan Bahan"),
+    BOTTLENECK_RED("badge-red", "Bottleneck"),
+    NO_POWER_GRAY("badge-gray", "Tanpa Daya")
+}
+
+enum class InspectorSwitch(val caption: String) {
+    NONE(""),
+    RECIPE("Ganti Resep"),
+    RAW_MATERIAL("Ganti Bahan")
+}
+
+data class InspectorSnapshot(
+    val machineName: String,
+    val coord: GridCoord,
+    val status: InspectorStatus,
+    val standardCycleSeconds: Float?,
+    val actualCycleSeconds: Float?,
+    val motionTransferSeconds: Float?,
+    val utilizationPercent: Float?,
+    val oeePercent: Float?,
+    val switchAction: InspectorSwitch = InspectorSwitch.NONE,
+    val diagnosis: String? = null,
+    val wasteStored: Float? = null,
+    val defectPercent: Float? = null,
+    val hasWorker: Boolean? = null
+)
+
+/**
+ * Unified tactical inspector: IE metrics, worker switcher + stamina/uptime, manual repair,
+ * recipe switch, rotate and delete in one dark-slate drawer (right drawer in landscape, bottom sheet in portrait).
+ */
+class MachineInspectorPanel(
+    private val uiSkin: Skin,
+    private val onClose: () -> Unit = {}
+) : Table() {
+
+    var isOpen: Boolean = false
+        private set
+
+    var topMargin: Float = 0f
+    var sideMargin: Float = 8f
+    var bottomMargin: Float = 8f
+
+    var onToggleWorker: (GridCoord) -> Unit = {}
+    var onRepair: (GridCoord) -> Unit = {}
+    var onRotate: (GridCoord) -> Unit = {}
+    var onDelete: (GridCoord) -> Unit = {}
+
+    private val font: BitmapFont = TacticalArt.fontSmall(uiSkin)
+    private val titleFont: BitmapFont = TacticalArt.fontBody(uiSkin)
+    private val lh: Float get() = font.lineHeight
+    private val btnH: Float get() = max(40f, lh * 1.9f)
+    private val meterH: Float get() = max(24f, lh * 1.3f)
+    private val iconSize: Float get() = max(18f, lh * 1.0f)
+    private val white = TacticalArt.whiteRegion(uiSkin)
+
+    private var provider: (() -> InspectorSnapshot?)? = null
+    private var switchHandler: () -> Unit = {}
+    private var currentCoord: GridCoord? = null
+    private var shownSwitch: InspectorSwitch? = null
+    private var shownStatus: InspectorStatus? = null
+    private var shownHasWorker: Boolean? = null
+    private var shownContentWidth = 0f
+    private var contentWidth = 300f
+    private var landscape = true
+    private var targetX = 0f
+    private var targetY = 0f
+    private var refreshTimer = 0f
+    private var deleteArmed = false
+    private var deleteTimer = 0f
+
+    private val badgeStyles = HashMap<InspectorStatus, Label.LabelStyle>()
+
+    private val titleLabel = Label("", Label.LabelStyle(titleFont, Color(TacticalArt.TEXT)))
+    private val coordLabel = Label("", Label.LabelStyle(font, Color(TacticalArt.MUTED)))
+    private val badgeLabel = Label("", Label.LabelStyle(font, Color(TacticalArt.GRAY)))
+    private val standardValue = valueLabel()
+    private val actualValue = valueLabel()
+    private val motionValue = valueLabel()
+    private val wasteValue = valueLabel()
+    private val defectValue = valueLabel()
+    private val utilMeter = TacticalMeter(uiSkin, font)
+    private val oeeMeter = TacticalMeter(uiSkin, font)
+    private val workerMeter = TacticalMeter(uiSkin, font)
+    private val workerState = Label("", Label.LabelStyle(font, Color(TacticalArt.EMERALD)))
+    private val diagnosisLabel = Label("", Label.LabelStyle(font, Color(TacticalArt.TEXT)))
+
+    private val closeButton = TacticalButton(uiSkin, "close", null, TacTone.NEUTRAL, iconSize) { hide() }
+    private val humanButton = TacticalButton(uiSkin, "user", "Operator Manusia", TacTone.NEUTRAL, iconSize) { switchWorker(true) }
+    private val robotButton = TacticalButton(uiSkin, "robot", "Lengan Robotik", TacTone.NEUTRAL, iconSize) { switchWorker(false) }
+    private val repairButton = TacticalButton(uiSkin, "wrench", "Perbaiki Manual", TacTone.NEUTRAL, iconSize) { repairNow() }
+    private val recipeButton = TacticalButton(uiSkin, "gear", "Ganti Resep", TacTone.CYAN, iconSize) {
+        switchHandler()
+        refresh()
+    }
+    private val rotateButton = TacticalButton(uiSkin, "rotate", "Putar", TacTone.AMBER, iconSize) {
+        currentCoord?.let { onRotate(it) }
+        refresh()
+    }
+    private val deleteButton = TacticalButton(uiSkin, "trash", "Hapus", TacTone.RED, iconSize) { deletePressed() }
+
+    private val body = Table()
+    private val footer = Table()
+    private val scroll = ScrollPane(body, ScrollPane.ScrollPaneStyle())
+
+    init {
+        touchable = Touchable.enabled
+        isVisible = false
+        addListener(object : InputListener() {
+            override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean = true
+            override fun scrolled(event: InputEvent?, x: Float, y: Float, amountX: Float, amountY: Float): Boolean = true
+        })
+        titleLabel.setEllipsis(true)
+        coordLabel.setEllipsis(true)
+        badgeLabel.setAlignment(Align.center)
+        badgeLabel.style = badgeStyle(InspectorStatus.NO_POWER_GRAY)
+        diagnosisLabel.setWrap(true)
+        diagnosisLabel.setAlignment(Align.topLeft)
+        workerState.setWrap(true)
+        scroll.setScrollingDisabled(true, false)
+        scroll.setOverscroll(false, false)
+
+        val gap = lh * 0.4f
+        val titleBlock = Table()
+        titleBlock.add(titleLabel).left().growX().minWidth(0f).row()
+        titleBlock.add(coordLabel).left().growX().minWidth(0f)
+        val header = Table()
+        header.add(titleBlock).expandX().fillX().minWidth(0f).padRight(gap)
+        header.add(badgeLabel).padRight(gap)
+        header.add(closeButton).size(btnH * 0.9f)
+
+        val divider = Image(white)
+        divider.color = Color(TacticalArt.EDGE)
+
+        add(header).growX().padBottom(gap).row()
+        add(divider).growX().height(1f).padBottom(gap).row()
+        add(scroll).grow().minHeight(0f).row()
+        add(footer).growX().padTop(gap)
+    }
+
+    // ================================================================ public API
+
+    fun show(provider: () -> InspectorSnapshot?, onSwitch: () -> Unit = {}) {
+        this.provider = provider
+        switchHandler = onSwitch
+        shownSwitch = null
+        shownStatus = null
+        shownHasWorker = null
+        deleteArmed = false
+        deleteButton.setText("Hapus")
+        refreshTimer = 0f
+        isOpen = true
+        clearActions()
+        if (!refresh()) return
+        isVisible = true
+        toFront()
+        relayout()
+        val host = stage ?: return
+        if (landscape) setPosition(host.width + 4f, targetY) else setPosition(targetX, -height)
+        addAction(Actions.moveTo(targetX, targetY, SLIDE_SECONDS, Interpolation.pow2Out))
+    }
+
+    fun hide() {
+        if (!isOpen) return
+        isOpen = false
+        provider = null
+        switchHandler = {}
+        clearActions()
+        val host = stage
+        val offX = if (landscape) (host?.width ?: (x + width)) + 4f else x
+        val offY = if (landscape) y else -height
+        addAction(
+            Actions.sequence(
+                Actions.moveTo(offX, offY, SLIDE_SECONDS, Interpolation.pow2In),
+                Actions.visible(false)
+            )
+        )
+        onClose()
+    }
+
+    fun reflow() {
+        if (isOpen && !hasActions()) relayout()
+    }
+
+    override fun act(delta: Float) {
+        super.act(delta)
+        if (!isOpen) return
+        if (deleteArmed) {
+            deleteTimer -= delta
+            if (deleteTimer <= 0f) {
+                deleteArmed = false
+                deleteButton.setText("Hapus")
+            }
+        }
+        refreshTimer += delta
+        if (refreshTimer >= REFRESH_SECONDS) {
+            refreshTimer = 0f
+            if (refresh() && !hasActions()) relayout()
+        }
+    }
+
+    // ================================================================ building blocks
+
+    private fun valueLabel(): Label {
+        val l = Label("", Label.LabelStyle(font, Color(TacticalArt.TEXT)))
+        l.setAlignment(Align.right)
+        return l
+    }
+
+    private fun statusColor(s: InspectorStatus): Color = when (s) {
+        InspectorStatus.BALANCED_GREEN -> TacticalArt.EMERALD
+        InspectorStatus.STARVED_YELLOW -> TacticalArt.AMBER
+        InspectorStatus.BOTTLENECK_RED -> TacticalArt.RED
+        InspectorStatus.NO_POWER_GRAY -> TacticalArt.GRAY
+    }
+
+    private fun badgeStyle(s: InspectorStatus): Label.LabelStyle = badgeStyles.getOrPut(s) {
+        val c = statusColor(s)
+        val bg = TacticalArt.slate(uiSkin, Color(c.r * 0.22f, c.g * 0.22f, c.b * 0.22f, 0.95f), c, null, TacEdge.NONE, 5)
+        bg.leftWidth = lh * 0.6f
+        bg.rightWidth = lh * 0.6f
+        bg.topHeight = lh * 0.2f
+        bg.bottomHeight = lh * 0.2f
+        val style = Label.LabelStyle(font, Color(c))
+        style.background = bg
+        style
+    }
+
+    private fun sectionHeader(text: String, color: Color): Table {
+        val t = Table()
+        t.add(Label(text, Label.LabelStyle(font, Color(color)))).left().padRight(lh * 0.5f)
+        val line = Image(white)
+        line.color = Color(TacticalArt.EDGE)
+        t.add(line).growX().height(1f)
+        return t
+    }
+
+    private fun metricRow(caption: String, value: Label): Table {
+        val row = Table()
+        row.add(Label(caption, Label.LabelStyle(font, Color(TacticalArt.MUTED)))).left().expandX().fillX().minWidth(0f)
+        row.add(value).right().padLeft(lh * 0.5f)
+        return row
+    }
+
+    private fun buildBody(hasWorker: Boolean) {
+        shownHasWorker = hasWorker
+        shownContentWidth = contentWidth
+        body.clearChildren()
+        val w = contentWidth
+        val gap = lh * 0.35f
+        body.add(sectionHeader("METRIK IE", TacticalArt.AMBER)).width(w).padBottom(gap).row()
+        body.add(metricRow("Standard Cycle", standardValue)).width(w).padBottom(gap * 0.6f).row()
+        body.add(metricRow("Actual Cycle", actualValue)).width(w).padBottom(gap * 0.6f).row()
+        body.add(metricRow("Motion Transfer", motionValue)).width(w).padBottom(gap).row()
+        body.add(utilMeter).width(w).height(meterH).padBottom(gap * 0.6f).row()
+        body.add(oeeMeter).width(w).height(meterH).padBottom(gap).row()
+        body.add(metricRow("Waste Stored", wasteValue)).width(w).padBottom(gap * 0.6f).row()
+        body.add(metricRow("Defect Six Sigma", defectValue)).width(w).padBottom(gap).row()
+        if (hasWorker) {
+            body.add(sectionHeader("PEKERJA", TacticalArt.CYAN)).width(w).padBottom(gap).row()
+            val seg = Table()
+            seg.add(humanButton).growX().uniformX().height(btnH).padRight(gap * 0.6f)
+            seg.add(robotButton).growX().uniformX().height(btnH)
+            body.add(seg).width(w).padBottom(gap).row()
+            body.add(workerMeter).width(w).height(meterH).padBottom(gap * 0.6f).row()
+            body.add(workerState).width(w).left().padBottom(gap).row()
+            body.add(repairButton).width(w).height(btnH).padBottom(gap).row()
+        }
+        body.add(sectionHeader("DIAGNOSIS", TacticalArt.EMERALD)).width(w).padBottom(gap).row()
+        body.add(diagnosisLabel).width(w).left()
+    }
+
+    private fun updateFooter(action: InspectorSwitch) {
+        if (action == shownSwitch) return
+        shownSwitch = action
+        footer.clearChildren()
+        val gap = lh * 0.4f
+        if (action != InspectorSwitch.NONE) {
+            recipeButton.setText(action.caption)
+            footer.add(recipeButton).growX().uniformX().height(btnH).padRight(gap)
+        }
+        footer.add(rotateButton).growX().uniformX().height(btnH).padRight(gap)
+        footer.add(deleteButton).growX().uniformX().height(btnH)
+    }
+
+    // ================================================================ actions
+
+    private fun switchWorker(wantHuman: Boolean) {
+        val coord = currentCoord ?: return
+        val currentHuman = (V3RuntimeState.workers[coord] ?: WorkerAssignment()).type == WorkerType.HUMAN
+        if (currentHuman != wantHuman) onToggleWorker(coord)
+        refresh()
+    }
+
+    private fun repairNow() {
+        val coord = currentCoord ?: return
+        onRepair(coord)
+        refresh()
+    }
+
+    private fun deletePressed() {
+        val coord = currentCoord ?: return
+        if (!deleteArmed) {
+            deleteArmed = true
+            deleteTimer = 3f
+            deleteButton.setText("Yakin Hapus?")
+            return
+        }
+        deleteArmed = false
+        deleteButton.setText("Hapus")
+        onDelete(coord)
+        hide()
+    }
+
+    // ================================================================ refresh
+
+    private fun refresh(): Boolean {
+        val source = provider ?: return false
+        val data = source()
+        if (data == null) {
+            hide()
+            return false
+        }
+        val coord = data.coord
+        if (currentCoord != coord) {
+            deleteArmed = false
+            deleteButton.setText("Hapus")
+        }
+        currentCoord = coord
+        val hasWorker = data.hasWorker ?: (V3RuntimeState.workers[coord] != null)
+        if (shownHasWorker != hasWorker || abs(shownContentWidth - contentWidth) > 0.5f) buildBody(hasWorker)
+
+        titleLabel.setText(data.machineName)
+        coordLabel.setText("Petak (${coord.x}, ${coord.z})")
+        if (shownStatus != data.status) {
+            shownStatus = data.status
+            badgeLabel.style = badgeStyle(data.status)
+        }
+        badgeLabel.setText(data.status.label)
+
+        standardValue.setText(seconds(data.standardCycleSeconds))
+        actualValue.setText(actualCycle(data))
+        motionValue.setText(seconds(data.motionTransferSeconds))
+        wasteValue.setText(if (data.wasteStored == null) "N/A" else String.format(Locale.US, "%.1f unit", data.wasteStored))
+        defectValue.setText(defectText(data.defectPercent))
+
+        val util = data.utilizationPercent
+        utilMeter.text = "Utilization ${percent(util)}"
+        utilMeter.fraction = if (util != null) util / 100f else -1f
+        utilMeter.fillColor.set(TacticalArt.CYAN)
+
+        val oee = data.oeePercent
+        oeeMeter.text = "OEE ${percent(oee)}"
+        oeeMeter.fraction = if (oee != null) oee / 100f else -1f
+        oeeMeter.fillColor.set(
+            if (oee == null) TacticalArt.GRAY
+            else if (oee >= 85f) TacticalArt.EMERALD
+            else if (oee >= 60f) TacticalArt.AMBER
+            else TacticalArt.RED
+        )
+
+        diagnosisLabel.setText(data.diagnosis ?: diagnose(data))
+        if (hasWorker) refreshWorker(coord)
+        updateFooter(data.switchAction)
+        return true
+    }
+
+    private val stateStyles = HashMap<Color, Label.LabelStyle>()
+    private fun stateStyle(c: Color): Label.LabelStyle = stateStyles.getOrPut(c) {
+        Label.LabelStyle(font, Color(c))
+    }
+
+    private fun refreshWorker(coord: GridCoord) {
+        val worker = V3RuntimeState.workers[coord] ?: WorkerAssignment()
+        val andon = V3RuntimeState.andonByCoord[coord]
+        val broken = worker.isBroken || andon == AndonState.BROKEN_RED
+        val human = worker.type == WorkerType.HUMAN
+        val pct = worker.staminaPercent.coerceIn(0f, 100f)
+        val tired = V3RuntimeState.gameMode != GameMode.EASY && worker.staminaPercent < 30f
+
+        humanButton.setTone(if (human) TacTone.CYAN else TacTone.NEUTRAL)
+        robotButton.setTone(if (human) TacTone.NEUTRAL else TacTone.AMBER)
+
+        workerMeter.text = (if (human) "Stamina " else "Uptime ") + "${pct.roundToInt()}%"
+        workerMeter.fraction = pct / 100f
+        workerMeter.fillColor.set(
+            if (pct >= 50f) TacticalArt.EMERALD
+            else if (pct >= 30f) TacticalArt.AMBER
+            else TacticalArt.RED
+        )
+
+        val stateText: String
+        val stateColor: Color
+        if (broken && worker.repairRemainingSec > 0f) {
+            stateText = "Rusak, perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk"
+            stateColor = TacticalArt.RED
+        } else if (broken) {
+            stateText = "Mesin rusak"
+            stateColor = TacticalArt.RED
+        } else if (andon == AndonState.NO_POWER_GRAY) {
+            stateText = "Tanpa listrik"
+            stateColor = TacticalArt.AMBER
+        } else if (tired) {
+            stateText = if (human) "Lelah, siklus +20%" else "Performa turun, siklus +20%"
+            stateColor = TacticalArt.AMBER
+        } else if (andon == AndonState.WARNING_YELLOW) {
+            stateText = "Peringatan"
+            stateColor = TacticalArt.AMBER
+        } else {
+            stateText = "Normal"
+            stateColor = TacticalArt.EMERALD
+        }
+        workerState.style = stateStyle(stateColor)
+        workerState.setText(stateText)
+
+        repairButton.setText(
+            if (broken && worker.repairRemainingSec > 0f) "Perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk"
+            else "Perbaiki Manual"
+        )
+        repairButton.setTone(if (broken) TacTone.RED else TacTone.NEUTRAL)
+        repairButton.clickable = broken
+        repairButton.setDimmed(!broken)
+    }
+
+    // ================================================================ layout
+
+    private fun relayout() {
+        val host = stage ?: return
+        landscape = host.width >= host.height
+        val panelW = if (landscape) {
+            min(host.width * 0.46f, max(lh * 19f, min(host.width * 0.30f, 560f)))
+        } else {
+            min(host.width * 0.94f, 760f)
+        }
+        val edgePad = lh * 0.6f
+        val accentPad = 6f
+        val padLeft = edgePad + if (landscape) accentPad else 0f
+        val padTop = edgePad + if (landscape) 0f else accentPad
+        background = TacticalArt.slate(
+            uiSkin,
+            TacticalArt.PANEL_SOLID,
+            TacticalArt.EDGE,
+            TacticalArt.AMBER,
+            if (landscape) TacEdge.LEFT else TacEdge.TOP,
+            10
+        )
+        pad(padTop, padLeft, edgePad, edgePad)
+        contentWidth = max(panelW - padLeft - edgePad - 4f, 120f)
+        val builtWorker = shownHasWorker
+        if (builtWorker != null && abs(shownContentWidth - contentWidth) > 0.5f) buildBody(builtWorker)
+        setWidth(panelW)
+        invalidateHierarchy()
+        validate()
+        val maxH = if (landscape) host.height - topMargin - bottomMargin - lh * 0.4f else host.height * 0.62f
+        setHeight(min(prefHeight, max(maxH, 120f)))
+        invalidate()
+        validate()
+        if (landscape) {
+            targetX = host.width - panelW - sideMargin
+            targetY = host.height - topMargin - height
+            if (targetY < bottomMargin) targetY = bottomMargin
+        } else {
+            targetX = (host.width - panelW) / 2f
+            targetY = bottomMargin
+        }
+        setPosition(targetX, targetY)
+    }
+
+    // ================================================================ formatting + diagnosis
+
+    private fun seconds(value: Float?): String =
+        if (value == null) "N/A" else String.format(Locale.US, "%.2f s", value)
+
+    private fun percent(value: Float?): String =
+        if (value == null) "N/A" else String.format(Locale.US, "%.1f%%", value)
+
+    private fun actualCycle(data: InspectorSnapshot): String {
+        val standard = data.standardCycleSeconds
+        val actual = data.actualCycleSeconds
+        if (standard == null || actual == null || standard <= 0f) return seconds(actual)
+        val deviation = (actual - standard) / standard * 100f
+        return String.format(Locale.US, "%.2f s (%+.1f%%)", actual, deviation)
+    }
+
+    /** Short-term sigma level (with the conventional 1.5 sigma shift) from a defect rate in percent. */
+    private fun sigmaLevel(defectPercent: Float): Float? {
+        val p = defectPercent / 100.0
+        if (p <= 0.0 || p >= 1.0) return null
+        val q = if (p > 0.5) 1.0 - p else p
+        val t = sqrt(-2.0 * ln(q))
+        val z = t - (2.515517 + 0.802853 * t + 0.010328 * t * t) /
+            (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t)
+        val signed = if (p > 0.5) -z else z
+        return (signed + 1.5).toFloat()
+    }
+
+    private fun defectText(defect: Float?): String {
+        if (defect == null) return "N/A"
+        val sigma = sigmaLevel(defect)
+        val base = String.format(Locale.US, "%.2f%%", defect)
+        return if (sigma == null) "$base (>6 sigma)" else String.format(Locale.US, "%s (%.1f sigma)", base, sigma)
+    }
+
+    private fun diagnose(data: InspectorSnapshot): String {
+        val measured = "Utilization ${percent(data.utilizationPercent)}, OEE ${percent(data.oeePercent)}."
+        val reason = when (data.status) {
+            InspectorStatus.BALANCED_GREEN -> "Seimbang: pasokan, proses, dan keluaran berjalan selaras."
+            InspectorStatus.STARVED_YELLOW -> "Kekurangan bahan: periksa jalur masuk, arah konveyor, dan pasokan hulu."
+            InspectorStatus.BOTTLENECK_RED -> "Bottleneck: stasiun ini menahan aliran atau keluarannya tersumbat. " +
+                "Tambah mesin paralel atau bersihkan jalur berikutnya."
+            InspectorStatus.NO_POWER_GRAY -> "Tanpa daya: sambungkan ke jaringan listrik atau tambah pembangkit."
+        }
+        return "$reason $measured"
+    }
+
+    private companion object {
+        const val SLIDE_SECONDS = 0.22f
+        const val REFRESH_SECONDS = 0.25f
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/ui/FloatingModMenu.kt
+================================================================================
+package com.factorysim.endfield.ui
+
+import com.badlogic.gdx.scenes.scene2d.Actor
+import com.badlogic.gdx.scenes.scene2d.InputEvent
+import com.badlogic.gdx.scenes.scene2d.InputListener
+import com.badlogic.gdx.scenes.scene2d.Stage
+import com.badlogic.gdx.scenes.scene2d.Touchable
+import com.badlogic.gdx.scenes.scene2d.ui.Label
+import com.badlogic.gdx.scenes.scene2d.ui.Skin
+import com.badlogic.gdx.scenes.scene2d.ui.Table
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton
+import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable
+import com.badlogic.gdx.utils.Align
+import com.badlogic.gdx.utils.Disposable
+import com.factorysim.endfield.core.*
+import kotlin.math.abs
+
+/** Draggable Liquid Glass [MOD] pill that opens the cheat panel. */
+class FloatingModMenu(
+    private val hostStage: Stage,
+    private val uiSkin: Skin
+) : Disposable {
+
+    private val speedSteps = floatArrayOf(1f, 2f, 5f, 10f)
+    private val speedLabels = arrayOf("1x", "2x", "5x", "10x")
+
+    private var expanded = false
+    private var userMoved = false
+
+    private val modPill = Table()
+    private val modLabel = Label("MOD", uiSkin, "ink")
+    private val panelRoot = Table()
+
+    private val storageButton = toggleButton()
+    private val cycleButton = toggleButton()
+    private val powerButton = toggleButton()
+    private val speedButton = toggleButton()
+    private val jamButton = TextButton("Clear Belt Jams", uiSkin, "pill-peach")
+
+    private val lavenderPill: Drawable = uiSkin.get("pill-lavender", Drawable::class.java)
+    private val sagePill: Drawable = uiSkin.get("pill-sage", Drawable::class.java)
+
+    val isExpanded: Boolean
+        get() = expanded
+
+    init {
+        modPill.background = lavenderPill
+        modPill.touchable = Touchable.enabled
+        modPill.add(modLabel).expand().center()
+        modPill.setSize(PILL_W, PILL_H)
+        modPill.addListener(DragListener())
+
+        storageButton.addListener(onChange {
+            CheatFlags.unlimitedStorage = !CheatFlags.unlimitedStorage
+            refreshStates()
+        })
+        cycleButton.addListener(onChange {
+            CheatFlags.zeroCycleTime = !CheatFlags.zeroCycleTime
+            refreshStates()
+        })
+        powerButton.addListener(onChange {
+            CheatFlags.infinitePower = !CheatFlags.infinitePower
+            refreshStates()
+        })
+        speedButton.addListener(onChange {
+            cycleSpeed()
+            refreshStates()
+        })
+        jamButton.setProgrammaticChangeEvents(false)
+        jamButton.addListener(onChange {
+            CheatFlags.autoBalanceTrigger = true
+            jamButton.isChecked = false
+        })
+
+        val title = Label("MENU MOD", uiSkin, "title")
+        title.setAlignment(Align.center)
+
+        panelRoot.background = uiSkin.get("panel-strong", Drawable::class.java)
+        panelRoot.touchable = Touchable.enabled
+        panelRoot.add(title).width(BTN_W).padBottom(8f).row()
+        panelRoot.add(storageButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(cycleButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(powerButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(speedButton).size(BTN_W, BTN_H).padBottom(2f).row()
+        panelRoot.add(jamButton).size(BTN_W, BTN_H)
+        panelRoot.addListener(object : InputListener() {
+            override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean = true
+        })
+        panelRoot.pack()
+        panelRoot.isVisible = false
+
+        hostStage.addActor(panelRoot)
+        hostStage.addActor(modPill)
+
+        anchorTopRight()
+        refreshStates()
+        syncPanel()
+    }
+
+    private fun toggleButton(): TextButton {
+        val button = TextButton("", uiSkin, "toggle")
+        button.setProgrammaticChangeEvents(false)
+        return button
+    }
+
+    private fun onChange(action: () -> Unit): ChangeListener = object : ChangeListener() {
+        override fun changed(event: ChangeListener.ChangeEvent?, actor: Actor?) {
+            action()
+        }
+    }
+
+    private inner class DragListener : InputListener() {
+        private var grabX = 0f
+        private var grabY = 0f
+        private var downStageX = 0f
+        private var downStageY = 0f
+        private var dragged = false
+
+        override fun touchDown(event: InputEvent, x: Float, y: Float, pointer: Int, button: Int): Boolean {
+            if (pointer != 0) return false
+            grabX = x
+            grabY = y
+            downStageX = event.stageX
+            downStageY = event.stageY
+            dragged = false
+            return true
+        }
+
+        override fun touchDragged(event: InputEvent, x: Float, y: Float, pointer: Int) {
+            if (pointer != 0) return
+            if (!dragged) {
+                if (abs(event.stageX - downStageX) < 14f && abs(event.stageY - downStageY) < 14f) return
+                dragged = true
+            }
+            modPill.moveBy(x - grabX, y - grabY)
+            userMoved = true
+            clampToStage()
+            syncPanel()
+        }
+
+        override fun touchUp(event: InputEvent, x: Float, y: Float, pointer: Int, button: Int) {
+            if (pointer == 0 && !dragged) setExpanded(!expanded)
+        }
+    }
+
+    private fun cycleSpeed() {
+        val current = CheatFlags.simSpeedMultiplier
+        val index = speedSteps.indexOfFirst { abs(it - current) < 0.01f }
+        CheatFlags.simSpeedMultiplier = speedSteps[(index + 1) % speedSteps.size]
+    }
+
+    private fun applyToggle(button: TextButton, name: String, on: Boolean) {
+        button.setText(if (on) "$name [ON]" else "$name [OFF]")
+        button.isChecked = on
+    }
+
+    private fun refreshStates() {
+        applyToggle(storageButton, "Unlimited Storage", CheatFlags.unlimitedStorage)
+        applyToggle(cycleButton, "Zero Cycle Time", CheatFlags.zeroCycleTime)
+        applyToggle(powerButton, "Infinite Power", CheatFlags.infinitePower)
+
+        val speed = CheatFlags.simSpeedMultiplier
+        val index = speedSteps.indexOfFirst { abs(it - speed) < 0.01f }
+        speedButton.setText(if (index >= 0) "Sim Speed [${speedLabels[index]}]" else "Sim Speed [custom]")
+        speedButton.isChecked = speed > 1.001f
+
+        modPill.background = if (expanded) sagePill else lavenderPill
+    }
+
+    fun setExpanded(value: Boolean) {
+        expanded = value
+        panelRoot.isVisible = value
+        refreshStates()
+        if (value) {
+            panelRoot.toFront()
+            modPill.toFront()
+            syncPanel()
+        }
+    }
+
+    private fun anchorTopRight() {
+        val maxX = maxOf(0f, hostStage.width - SIDE_MARGIN - modPill.width)
+        val y = maxOf(0f, hostStage.height - TOP_INSET - modPill.height)
+        modPill.setPosition(maxX, y)
+    }
+
+    private fun clampToStage() {
+        val maxX = maxOf(0f, hostStage.width - modPill.width)
+        val maxY = maxOf(0f, hostStage.height - modPill.height)
+        modPill.setPosition(modPill.x.coerceIn(0f, maxX), modPill.y.coerceIn(0f, maxY))
+    }
+
+    private fun syncPanel() {
+        val maxX = maxOf(4f, hostStage.width - panelRoot.width - 4f)
+        val px = modPill.x.coerceIn(4f, maxX)
+        var py = modPill.y - panelRoot.height - 4f
+        if (py < 4f) {
+            val above = modPill.y + modPill.height + 4f
+            val maxY = maxOf(4f, hostStage.height - panelRoot.height - 4f)
+            py = above.coerceAtMost(maxY)
+        }
+        panelRoot.setPosition(px, py)
+    }
+
+    fun resize(width: Int, height: Int) {
+        if (userMoved) clampToStage() else anchorTopRight()
+        syncPanel()
+    }
+
+    override fun dispose() {
+        panelRoot.remove()
+        modPill.remove()
+    }
+
+    private companion object {
+        const val PILL_W = 112f
+        const val PILL_H = 64f
+        const val BTN_W = 340f
+        const val BTN_H = 64f
+        const val SIDE_MARGIN = 230f
+        const val TOP_INSET = 84f
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/ui/AnalyticsVsmPanel.kt
+================================================================================
+package com.factorysim.endfield.ui
+
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.Pixmap
+import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.graphics.g2d.Batch
+import com.badlogic.gdx.graphics.g2d.BitmapFont
+import com.badlogic.gdx.graphics.g2d.GlyphLayout
+import com.badlogic.gdx.graphics.g2d.TextureRegion
+import com.badlogic.gdx.graphics.glutils.PixmapTextureData
+import com.badlogic.gdx.math.MathUtils
+import com.badlogic.gdx.scenes.scene2d.Actor
+import com.badlogic.gdx.scenes.scene2d.InputEvent
+import com.badlogic.gdx.scenes.scene2d.InputListener
+import com.badlogic.gdx.scenes.scene2d.Touchable
+import com.badlogic.gdx.scenes.scene2d.actions.Actions
+import com.badlogic.gdx.scenes.scene2d.ui.Cell
+import com.badlogic.gdx.scenes.scene2d.ui.Label
+import com.badlogic.gdx.scenes.scene2d.ui.Skin
+import com.badlogic.gdx.scenes.scene2d.ui.Table
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton
+import com.badlogic.gdx.scenes.scene2d.ui.Widget
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable
+import com.badlogic.gdx.utils.Align
+import com.factorysim.endfield.core.GameMode
+import com.factorysim.endfield.core.HistoricalSample
+import com.factorysim.endfield.core.UiThemeState
+import com.factorysim.endfield.core.V3RuntimeState
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+private const val MAX_SAMPLES = 180
+
+private val C_OUTPUT = Color(0.30f, 0.78f, 0.42f, 1f)
+private val C_POWER = Color(0.35f, 0.68f, 0.95f, 1f)
+private val C_WASTE = Color(1.00f, 0.72f, 0.18f, 1f)
+private val C_DEFECT = Color(0.95f, 0.40f, 0.38f, 1f)
+private val C_PROC = Color(0.62f, 0.56f, 0.90f, 1f)
+private val C_NEUTRAL = Color(0.55f, 0.62f, 0.74f, 1f)
+
+private val BG_DARK = Color(1f, 1f, 1f, 0.06f)
+private val BG_LIGHT = Color(0f, 0f, 0f, 0.05f)
+private val GRID_DARK = Color(1f, 1f, 1f, 0.12f)
+private val GRID_LIGHT = Color(0f, 0f, 0f, 0.12f)
+private val TEXT_DARK = Color(0.92f, 0.94f, 0.97f, 1f)
+private val TEXT_LIGHT = Color(0.17f, 0.19f, 0.24f, 1f)
+private val MUTED_DARK = Color(0.70f, 0.74f, 0.80f, 1f)
+private val MUTED_LIGHT = Color(0.40f, 0.44f, 0.52f, 1f)
+private val TIP_BG = Color(0.07f, 0.08f, 0.11f, 0.92f)
+
+private val SERIES_COLORS = arrayOf(C_OUTPUT, C_POWER, C_WASTE, C_DEFECT)
+private val SERIES_FLOORS = floatArrayOf(1f, 1f, 0.5f, 5f)
+
+private val NODE_LABELS = arrayOf("Raw Input", "Processing", "Pack/QC", "Good Output", "Reject", "Waste")
+private val NODE_SHORT = arrayOf("Raw", "Proc", "QC", "Good", "Reject", "Waste")
+private val NODE_COL = intArrayOf(0, 1, 2, 3, 3, 3)
+private val NODE_COLORS = arrayOf(C_POWER, C_NEUTRAL, C_PROC, C_OUTPUT, C_DEFECT, C_WASTE)
+private val B_FROM = intArrayOf(0, 1, 1, 2, 2)
+private val B_TO = intArrayOf(1, 2, 5, 3, 4)
+private val B_COLORS = arrayOf(C_POWER, C_PROC, C_WASTE, C_OUTPUT, C_DEFECT)
+
+private fun f0(v: Float): String = String.format(Locale.US, "%.0f", v)
+private fun f1(v: Float): String = String.format(Locale.US, "%.1f", v)
+private fun fmtQty(v: Float): String = if (v >= 10f) f0(v) else f1(v)
+private fun fInt(n: Long): String = String.format(Locale.US, "%,d", n)
+
+private fun upperTailZ(p: Double): Double {
+    val t = sqrt(-2.0 * ln(p))
+    val num = 2.515517 + 0.802853 * t + 0.010328 * t * t
+    val den = 1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t
+    return t - num / den
+}
+
+private fun sigmaLevel(dpmo: Double): Double {
+    if (dpmo <= 0.0) return 6.0
+    val p = (dpmo / 1_000_000.0).coerceIn(1e-9, 0.999999)
+    val z = if (p <= 0.5) upperTailZ(p) else -upperTailZ(1.0 - p)
+    return (z + 1.5).coerceIn(0.0, 6.0)
+}
+
+private object WhitePixel {
+    val region: TextureRegion by lazy {
+        val pm = Pixmap(2, 2, Pixmap.Format.RGBA8888)
+        pm.setColor(Color.WHITE)
+        pm.fill()
+        TextureRegion(Texture(PixmapTextureData(pm, null, false, false, true)))
+    }
+}
+
+private fun Batch.rect(x: Float, y: Float, w: Float, h: Float, c: Color, a: Float) {
+    if (w <= 0f || h <= 0f) return
+    setColor(c.r, c.g, c.b, c.a * a)
+    draw(WhitePixel.region, x, y, w, h)
+}
+
+private fun Batch.line(x1: Float, y1: Float, x2: Float, y2: Float, th: Float, c: Color, a: Float) {
+    val dx = x2 - x1
+    val dy = y2 - y1
+    val len = sqrt(dx * dx + dy * dy)
+    if (len < 0.01f) return
+    val ang = MathUtils.atan2(dy, dx) * MathUtils.radiansToDegrees
+    setColor(c.r, c.g, c.b, c.a * a)
+    draw(WhitePixel.region, x1, y1 - th / 2f, 0f, th / 2f, len, th, 1f, 1f, ang)
+}
+
+private class ChartText(private val font: BitmapFont, private val factor: Float) {
+    private val layout = GlyphLayout()
+    private val tmp = Color()
+    private var ox = 1f
+    private var oy = 1f
+
+    fun begin() {
+        ox = font.data.scaleX
+        oy = font.data.scaleY
+        font.data.setScale(ox * factor, oy * factor)
+    }
+
+    fun end() {
+        font.data.setScale(ox, oy)
+    }
+
+    fun lineHeight(): Float = font.lineHeight
+
+    fun width(s: String): Float {
+        layout.setText(font, s)
+        return layout.width
+    }
+
+    fun draw(batch: Batch, s: String, x: Float, yCenter: Float, c: Color, a: Float, align: Int = Align.left) {
+        tmp.set(c.r, c.g, c.b, c.a * a)
+        layout.setText(font, s, tmp, 0f, Align.left, false)
+        val dx = when (align) {
+            Align.center -> x - layout.width / 2f
+            Align.right -> x - layout.width
+            else -> x
+        }
+        font.draw(batch, layout, dx, yCenter + layout.height / 2f)
+    }
+}
+
+private class MeterBar : Widget() {
+    var fraction: Float = 1f
+    val fill = Color(C_OUTPUT)
+
+    override fun getPrefWidth(): Float = 100f
+    override fun getPrefHeight(): Float = 8f
+
+    override fun draw(batch: Batch, parentAlpha: Float) {
+        val a = parentAlpha * color.a
+        val dark = UiThemeState.isDarkTheme
+        batch.rect(x, y, width, height, if (dark) GRID_DARK else GRID_LIGHT, a)
+        batch.rect(x, y, width * fraction.coerceIn(0f, 1f), height, fill, a)
+        batch.setColor(Color.WHITE)
+    }
+}
+
+private class TrendChartWidget(private val text: ChartText) : Widget() {
+    var prefW: Float = 420f
+    var prefH: Float = 190f
+    val visibleSeries = booleanArrayOf(true, true, true, true)
+    var windowCount: Int = 30
+    var scrubMinute: Int? = null
+    var onScrub: (HistoricalSample?) -> Unit = {}
+
+    private val maxV = FloatArray(4)
+
+    init {
+        touchable = Touchable.enabled
+        addListener(object : InputListener() {
+            override fun touchDown(event: InputEvent?, lx: Float, ly: Float, pointer: Int, button: Int): Boolean {
+                pick(lx)
+                return true
+            }
+
+            override fun touchDragged(event: InputEvent?, lx: Float, ly: Float, pointer: Int) {
+                pick(lx)
+            }
+        })
+    }
+
+    override fun getPrefWidth(): Float = prefW
+    override fun getPrefHeight(): Float = prefH
+
+    private fun startIndex(n: Int): Int = if (windowCount <= 0) 0 else max(0, n - windowCount)
+
+    private fun valueOf(s: HistoricalSample, series: Int): Float = when (series) {
+        0 -> s.outputPerMin
+        1 -> s.powerKw
+        2 -> s.wastePerMin
+        else -> s.defectRatePercent
+    }
+
+    private fun scrubIndex(n: Int, start: Int): Int {
+        val sm = scrubMinute ?: return -1
+        val h = V3RuntimeState.history
+        for (i in start until n) if (h[i].minuteMark == sm) return i
+        return -1
+    }
+
+    fun scrubSample(): HistoricalSample? {
+        val h = V3RuntimeState.history
+        val n = h.size
+        val i = scrubIndex(n, startIndex(n))
+        return if (i >= 0) h[i] else null
+    }
+
+    private fun pick(lx: Float) {
+        val h = V3RuntimeState.history
+        val n = h.size
+        val start = startIndex(n)
+        val cnt = n - start
+        if (cnt <= 0) return
+        val pw = max(10f, width - 16f)
+        val frac = ((lx - 8f) / pw).coerceIn(0f, 1f)
+        val k = if (cnt == 1) 0 else MathUtils.round(frac * (cnt - 1))
+        val smp = h[start + k]
+        scrubMinute = smp.minuteMark
+        onScrub(smp)
+    }
+
+    override fun draw(batch: Batch, parentAlpha: Float) {
+        val a = parentAlpha * color.a
+        val dark = UiThemeState.isDarkTheme
+        val fg = if (dark) TEXT_DARK else TEXT_LIGHT
+        val muted = if (dark) MUTED_DARK else MUTED_LIGHT
+        batch.rect(x, y, width, height, if (dark) BG_DARK else BG_LIGHT, a)
+
+        val hist = V3RuntimeState.history
+        val n = hist.size
+        val start = startIndex(n)
+        val cnt = n - start
+
+        text.begin()
+        try {
+            val lineH = text.lineHeight()
+            val padL = 8f
+            val padR = 8f
+            val padT = 10f
+            val padB = lineH + 8f
+            val px = x + padL
+            val py = y + padB
+            val pw = max(10f, width - padL - padR)
+            val ph = max(10f, height - padB - padT)
+
+            val grid = if (dark) GRID_DARK else GRID_LIGHT
+            for (g in 0..4) batch.rect(px, py + ph * g / 4f - 0.5f, pw, 1f, grid, a)
+
+            if (cnt <= 0) {
+                text.draw(batch, "Menunggu sampel menit pertama...", x + width / 2f, y + height / 2f, muted, a, Align.center)
+                return
+            }
+
+            for (s in 0..3) maxV[s] = SERIES_FLOORS[s]
+            for (i in start until n) {
+                val smp = hist[i]
+                for (s in 0..3) {
+                    val v = valueOf(smp, s)
+                    if (v > maxV[s]) maxV[s] = v
+                }
+            }
+
+            for (s in 0..3) {
+                if (!visibleSeries[s]) continue
+                val col = SERIES_COLORS[s]
+                var prevX = 0f
+                var prevY = 0f
+                for (k in 0 until cnt) {
+                    val v = valueOf(hist[start + k], s)
+                    val sx = if (cnt == 1) px + pw / 2f else px + pw * k / (cnt - 1)
+                    val sy = py + ph * (v / maxV[s]).coerceIn(0f, 1f)
+                    if (k > 0) batch.line(prevX, prevY, sx, sy, 2.4f, col, a)
+                    if (cnt <= 40 || k == cnt - 1) batch.rect(sx - 2.5f, sy - 2.5f, 5f, 5f, col, a)
+                    prevX = sx
+                    prevY = sy
+                }
+            }
+
+            val yl = y + padB / 2f + 1f
+            text.draw(batch, "M" + hist[start].minuteMark, px, yl, muted, a, Align.left)
+            if (cnt > 2) {
+                val mid = cnt / 2
+                text.draw(batch, "M" + hist[start + mid].minuteMark, px + pw * mid / (cnt - 1), yl, muted, a, Align.center)
+            }
+            if (cnt > 1) text.draw(batch, "M" + hist[n - 1].minuteMark, px + pw, yl, muted, a, Align.right)
+
+            val si = scrubIndex(n, start)
+            if (si >= 0) {
+                val k = si - start
+                val sx = if (cnt == 1) px + pw / 2f else px + pw * k / (cnt - 1)
+                batch.rect(sx - 0.75f, py, 1.5f, ph, fg, a * 0.55f)
+                val smp = hist[si]
+                for (s in 0..3) {
+                    if (!visibleSeries[s]) continue
+                    val sy = py + ph * (valueOf(smp, s) / maxV[s]).coerceIn(0f, 1f)
+                    batch.rect(sx - 4.5f, sy - 4.5f, 9f, 9f, Color.WHITE, a)
+                    batch.rect(sx - 3f, sy - 3f, 6f, 6f, SERIES_COLORS[s], a)
+                }
+                val lines = arrayOf(
+                    "Menit " + smp.minuteMark,
+                    "Output " + f1(smp.outputPerMin) + "/m",
+                    "Daya " + f1(smp.powerKw) + " kW",
+                    "Limbah " + f1(smp.wastePerMin) + "/m",
+                    "Cacat " + f1(smp.defectRatePercent) + "%"
+                )
+                var bw = 0f
+                for (l in lines) bw = max(bw, text.width(l))
+                bw += 12f
+                val bh = lineH * 5f + 10f
+                var bx = sx + 10f
+                if (bx + bw > x + width - 2f) bx = sx - 10f - bw
+                bx = max(bx, x + 2f)
+                val by = y + height - bh - 4f
+                batch.rect(bx, by, bw, bh, TIP_BG, a)
+                for (idx in lines.indices) {
+                    val c = if (idx == 0) Color.WHITE else SERIES_COLORS[idx - 1]
+                    text.draw(batch, lines[idx], bx + 6f, by + bh - 5f - lineH * (idx + 0.5f), c, a, Align.left)
+                }
+            }
+        } finally {
+            text.end()
+            batch.setColor(Color.WHITE)
+        }
+    }
+}
+
+private class SankeyWidget(private val text: ChartText) : Widget() {
+    var prefW: Float = 340f
+    var prefH: Float = 190f
+    var windowCount: Int = 30
+    var onChanged: () -> Unit = {}
+
+    private var good = 0f
+    private var reject = 0f
+    private var waste = 0f
+    private var total = 0f
+    private var minutes = 0
+    private var fromHistory = true
+
+    private var selKind = 0
+    private var selIndex = -1
+
+    private val colX = FloatArray(4)
+    private val nodeOff = FloatArray(6)
+    private val nodeH = FloatArray(6)
+    private val bFromOff = FloatArray(5)
+    private val bToOff = FloatArray(5)
+    private val bH = FloatArray(5)
+    private var nodeW = 10f
+    private var regionTop = 0f
+    private var layoutReady = false
+
+    init {
+        touchable = Touchable.enabled
+        addListener(object : InputListener() {
+            override fun touchDown(event: InputEvent?, lx: Float, ly: Float, pointer: Int, button: Int): Boolean {
+                pick(lx, ly)
+                return true
+            }
+        })
+    }
+
+    override fun getPrefWidth(): Float = prefW
+    override fun getPrefHeight(): Float = prefH
+
+    private fun nodeValue(i: Int): Float = when (i) {
+        0, 1 -> total
+        2 -> good + reject
+        3 -> good
+        4 -> reject
+        else -> waste
+    }
+
+    private fun bandValue(b: Int): Float = when (b) {
+        0 -> total
+        1 -> good + reject
+        2 -> waste
+        3 -> good
+        else -> reject
+    }
+
+    private fun refreshData() {
+        val h = V3RuntimeState.history
+        val n = h.size
+        var g = 0f
+        var r = 0f
+        var w = 0f
+        var m = 0
+        if (n > 0) {
+            val start = if (windowCount <= 0) 0 else max(0, n - windowCount)
+            for (i in start until n) {
+                val s = h[i]
+                g += max(0f, s.goodFlow)
+                r += max(0f, s.rejectFlow)
+                w += max(0f, s.wastePerMin)
+            }
+            m = n - start
+        }
+        if (g + r + w > 0f) {
+            good = g
+            reject = r
+            waste = w
+            minutes = m
+            fromHistory = true
+        } else {
+            good = V3RuntimeState.totalGoodItems.toFloat()
+            reject = V3RuntimeState.totalDefectItems.toFloat()
+            var ws = 0f
+            for (wm in V3RuntimeState.wasteByCoord.values) ws += wm.solidWasteStored + wm.liquidWasteStored
+            waste = ws
+            minutes = 0
+            fromHistory = false
+        }
+        total = good + reject + waste
+    }
+
+    private fun visH(v: Float, k: Float): Float = if (v > 0f) max(v * k, 2f) else 0f
+
+    private fun computeLayout() {
+        val lineH = text.lineHeight()
+        nodeW = 10f
+        val hdrH = lineH * 2f + 6f
+        regionTop = height - hdrH - 2f
+        val avail = max(16f, regionTop - 4f)
+        val gap = max(8f, lineH + 2f)
+
+        var lw = 0f
+        for (i in 3..5) lw = max(lw, text.width(NODE_SHORT[i] + " " + fmtQty(nodeValue(i))))
+        val left = 6f
+        val rightEdge = max(left + 60f, width - 6f - lw - 6f - nodeW)
+        for (c in 0..3) colX[c] = left + (rightEdge - left) * c / 3f
+
+        val k = max(0f, (avail - 2f * gap) / total)
+        for (i in 0..5) nodeH[i] = visH(nodeValue(i), k)
+        nodeOff[0] = 0f
+        nodeOff[1] = 0f
+        nodeOff[2] = 0f
+        nodeOff[3] = 0f
+        nodeOff[4] = nodeH[3] + gap
+        nodeOff[5] = nodeH[3] + gap + nodeH[4] + gap
+
+        for (b in 0..4) bH[b] = visH(bandValue(b), k)
+        bFromOff[0] = 0f; bToOff[0] = 0f
+        bFromOff[1] = 0f; bToOff[1] = 0f
+        bFromOff[2] = bH[1]; bToOff[2] = nodeOff[5]
+        bFromOff[3] = 0f; bToOff[3] = 0f
+        bFromOff[4] = bH[3]; bToOff[4] = nodeOff[4]
+        layoutReady = true
+    }
+
+    private fun isBandHighlighted(b: Int): Boolean = when (selKind) {
+        1 -> B_FROM[b] == selIndex || B_TO[b] == selIndex
+        2 -> b == selIndex
+        else -> false
+    }
+
+    private fun isNodeHighlighted(i: Int): Boolean {
+        if (selKind == 2) return i == B_FROM[selIndex] || i == B_TO[selIndex]
+        if (selKind == 1) {
+            if (i == selIndex) return true
+            for (b in 0..4) {
+                if ((B_FROM[b] == selIndex && B_TO[b] == i) || (B_TO[b] == selIndex && B_FROM[b] == i)) return true
+            }
+        }
+        return false
+    }
+
+    private fun drawBand(batch: Batch, b: Int, alpha: Float) {
+        val x0 = x + colX[NODE_COL[B_FROM[b]]] + nodeW
+        val x1 = x + colX[NODE_COL[B_TO[b]]]
+        val w = x1 - x0
+        if (w <= 0f) return
+        val steps = max(1, ceil(w / 2f).toInt())
+        val sw = w / steps
+        val topY = y + regionTop
+        val col = B_COLORS[b]
+        for (s in 0 until steps) {
+            val t = (s + 0.5f) / steps
+            val sm = t * t * (3f - 2f * t)
+            val off = bFromOff[b] + (bToOff[b] - bFromOff[b]) * sm
+            batch.rect(x0 + s * sw, topY - off - bH[b], sw + 0.6f, bH[b], col, alpha)
+        }
+    }
+
+    private fun pick(lx: Float, ly: Float) {
+        if (!layoutReady || total <= 0f) return
+        var kind = 0
+        var idx = -1
+        for (i in 0..5) {
+            if (nodeH[i] <= 0f) continue
+            val nx = colX[NODE_COL[i]]
+            val top = regionTop - nodeOff[i]
+            val bot = top - nodeH[i]
+            val extra = if (NODE_COL[i] == 3) 60f else 0f
+            if (lx >= nx - 5f && lx <= nx + nodeW + 5f + extra && ly <= top + 4f && ly >= bot - 4f) {
+                kind = 1
+                idx = i
+                break
+            }
+        }
+        if (kind == 0) {
+            for (b in 0..4) {
+                if (bH[b] <= 0f) continue
+                val x0 = colX[NODE_COL[B_FROM[b]]] + nodeW
+                val x1 = colX[NODE_COL[B_TO[b]]]
+                if (x1 <= x0 || lx < x0 || lx > x1) continue
+                val t = (lx - x0) / (x1 - x0)
+                val sm = t * t * (3f - 2f * t)
+                val off = bFromOff[b] + (bToOff[b] - bFromOff[b]) * sm
+                val top = regionTop - off
+                if (ly <= top + 2f && ly >= top - bH[b] - 2f) {
+                    kind = 2
+                    idx = b
+                    break
+                }
+            }
+        }
+        if (kind == selKind && idx == selIndex) {
+            selKind = 0
+            selIndex = -1
+        } else {
+            selKind = kind
+            selIndex = idx
+        }
+        onChanged()
+    }
+
+    fun infoText(): String {
+        refreshData()
+        if (total <= 0f) return "Belum ada data aliran produksi."
+        val src = if (fromHistory) "$minutes menit terakhir" else "total sesi"
+        return when (selKind) {
+            1 -> {
+                val v = nodeValue(selIndex)
+                NODE_LABELS[selIndex] + ": " + fmtQty(v) + " unit (" + f1(v / total * 100f) + "% dari input). Sumber: " + src
+            }
+            2 -> {
+                val v = bandValue(selIndex)
+                NODE_LABELS[B_FROM[selIndex]] + " -> " + NODE_LABELS[B_TO[selIndex]] + ": " +
+                    fmtQty(v) + " unit (" + f1(v / total * 100f) + "%). Sumber: " + src
+            }
+            else -> "Input " + fmtQty(total) + " unit, sumber: " + src + ". Sentuh node atau aliran untuk detail."
+        }
+    }
+
+    override fun draw(batch: Batch, parentAlpha: Float) {
+        val a = parentAlpha * color.a
+        val dark = UiThemeState.isDarkTheme
+        val fg = if (dark) TEXT_DARK else TEXT_LIGHT
+        val muted = if (dark) MUTED_DARK else MUTED_LIGHT
+        batch.rect(x, y, width, height, if (dark) BG_DARK else BG_LIGHT, a)
+
+        text.begin()
+        try {
+            refreshData()
+            if (total <= 0f) {
+                layoutReady = false
+                text.draw(batch, "Belum ada aliran produksi", x + width / 2f, y + height / 2f, muted, a, Align.center)
+                return
+            }
+            computeLayout()
+            val lineH = text.lineHeight()
+            val anySel = selKind != 0
+
+            for (b in 0..4) {
+                if (bH[b] <= 0f) continue
+                val alpha = if (!anySel) 0.55f else if (isBandHighlighted(b)) 0.92f else 0.14f
+                drawBand(batch, b, a * alpha)
+            }
+
+            for (i in 0..5) {
+                if (nodeH[i] <= 0f) continue
+                val nx = x + colX[NODE_COL[i]]
+                val ny = y + regionTop - nodeOff[i] - nodeH[i]
+                if (selKind == 1 && selIndex == i) {
+                    batch.rect(nx - 2f, ny - 2f, nodeW + 4f, nodeH[i] + 4f, fg, a * 0.9f)
+                }
+                val dim = anySel && !isNodeHighlighted(i)
+                batch.rect(nx, ny, nodeW, nodeH[i], NODE_COLORS[i], a * (if (dim) 0.35f else 1f))
+            }
+
+            val line1 = y + height - lineH * 0.5f - 2f
+            val line2 = y + height - lineH * 1.5f - 4f
+            for (c in 0..2) {
+                val label = NODE_LABELS[c]
+                val vstr = fmtQty(nodeValue(c)) + " u"
+                val cx0 = x + colX[c] + nodeW / 2f
+                val tw = max(text.width(label), text.width(vstr))
+                val lo = x + tw / 2f + 2f
+                val hi = x + width - tw / 2f - 2f
+                val cx = if (lo <= hi) cx0.coerceIn(lo, hi) else cx0
+                text.draw(batch, label, cx, line1, fg, a, Align.center)
+                text.draw(batch, vstr, cx, line2, muted, a, Align.center)
+            }
+            val gr = good + reject
+            val yieldStr = if (gr > 0f) "Yield " + f0(good / gr * 100f) + "%" else "Yield -"
+            text.draw(batch, "Output", x + colX[3], line1, fg, a, Align.left)
+            text.draw(batch, yieldStr, x + colX[3], line2, muted, a, Align.left)
+
+            for (i in 3..5) {
+                if (nodeH[i] <= 0f) continue
+                val cy = y + regionTop - nodeOff[i] - nodeH[i] / 2f
+                text.draw(batch, NODE_SHORT[i] + " " + fmtQty(nodeValue(i)), x + colX[3] + nodeW + 4f, cy, fg, a, Align.left)
+            }
+        } finally {
+            text.end()
+            batch.setColor(Color.WHITE)
+        }
+    }
+}
+
+class AnalyticsVsmPanel(private val uiSkin: Skin, private val onClose: () -> Unit = {}) : Table() {
+
+    var isOpen: Boolean = false
+
+    private val chartFont: BitmapFont = run {
+        val n = listOf("small", "default").firstOrNull { uiSkin.has(it, Label.LabelStyle::class.java) } ?: "default"
+        uiSkin.get(n, Label.LabelStyle::class.java).font
+    }
+    private val chartText = ChartText(chartFont, 0.82f)
+    private val trend = TrendChartWidget(chartText)
+    private val sankey = SankeyWidget(chartText)
+    private val repBar = MeterBar()
+
+    private val titleLabel = makeLabel("Analitik & VSM", "title", "default")
+    private val modeChip = makeChip("Mode: Easy", "chip-sky", "small")
+    private val repChip = makeChip("Reputasi 100.0%", "chip-sage", "small")
+    private val dpmoChip = makeChip("DPMO 0 | Sigma -", "chip-sage", "small")
+    private val yieldChip = makeChip("Yield 100.0%", "chip-sky", "small")
+    private val goodChip = makeChip("Good 0", "chip-sage", "small")
+    private val defectChip = makeChip("Cacat 0", "chip-sky", "small")
+    private val bottleneckChip = makeChip("Bottleneck 0", "chip-sage", "small")
+
+    private val windowOptions = intArrayOf(10, 30, 0)
+    private val windowChips = arrayOf(
+        makeChip("10m", "chip-lavender", "chip-sky", "small"),
+        makeChip("30m", "chip-lavender", "chip-sky", "small"),
+        makeChip("Semua", "chip-lavender", "chip-sky", "small")
+    )
+    private val liveChip = makeChip("Live", "chip-sage", "small")
+    private val legendChips = arrayOf(
+        makeChip("Output -", "chip-sage", "small"),
+        makeChip("Daya -", "chip-sky", "small"),
+        makeChip("Limbah -", "chip-peach", "small"),
+        makeChip("Cacat -", "chip-coral", "small")
+    )
+
+    private val trendHint = makeLabel("", "muted", "small")
+    private val sankeyInfo = makeLabel("", "small", "default")
+
+    private lateinit var trendCell: Cell<TrendChartWidget>
+    private lateinit var sankeyCell: Cell<SankeyWidget>
+    private lateinit var trendHintCell: Cell<Label>
+    private lateinit var sankeyInfoCell: Cell<Label>
+
+    private var trendW = 420f
+    private var sankeyW = 340f
+    private var chartH = 190f
+    private var windowCount = 30
+    private var statTimer = 0f
+    private var dirty = true
+
+    init {
+        touchable = Touchable.enabled
+        isVisible = false
+        try {
+            val bg: Drawable = uiSkin.getDrawable("panel-strong")
+            background(bg)
+        } catch (e: Exception) {
+        }
+        pad(12f)
+
+        trendHint.setWrap(true)
+        sankeyInfo.setWrap(true)
+
+        trend.onScrub = {
+            dirty = true
+            refreshStats()
+        }
+        sankey.onChanged = { sankeyInfo.setText(sankey.infoText()) }
+
+        val header = Table()
+        header.add(titleLabel).left().expandX().fillX()
+        header.add(modeChip).padRight(8f)
+        header.add(makeCloseButton())
+        add(header).growX().colspan(2).row()
+
+        val kpi = Table()
+        kpi.defaults().padRight(4f)
+        kpi.add(repChip)
+        kpi.add(dpmoChip)
+        kpi.add(yieldChip)
+        kpi.add(goodChip)
+        kpi.add(defectChip)
+        kpi.add(bottleneckChip)
+        kpi.add().expandX()
+        add(kpi).left().growX().colspan(2).padTop(6f).row()
+
+        add(repBar).growX().height(8f).colspan(2).padTop(6f).row()
+
+        val controls = Table()
+        for (i in windowChips.indices) {
+            val opt = windowOptions[i]
+            windowChips[i].touchable = Touchable.enabled
+            windowChips[i].addListener(object : ClickListener() {
+                override fun clicked(event: InputEvent?, x: Float, y: Float) {
+                    setWindow(opt)
+                }
+            })
+            controls.add(windowChips[i]).padRight(4f)
+        }
+        liveChip.touchable = Touchable.enabled
+        liveChip.addListener(object : ClickListener() {
+            override fun clicked(event: InputEvent?, x: Float, y: Float) {
+                trend.scrubMinute = null
+                dirty = true
+                refreshStats()
+            }
+        })
+        controls.add(liveChip).padRight(10f)
+        controls.add().expandX()
+        for (s in legendChips.indices) {
+            val chip = legendChips[s]
+            chip.touchable = Touchable.enabled
+            chip.addListener(object : ClickListener() {
+                override fun clicked(event: InputEvent?, x: Float, y: Float) {
+                    trend.visibleSeries[s] = !trend.visibleSeries[s]
+                    chip.color.a = if (trend.visibleSeries[s]) 1f else 0.4f
+                }
+            })
+            controls.add(chip).padLeft(4f)
+        }
+        add(controls).growX().colspan(2).padTop(8f).row()
+
+        trendCell = add(trend).size(trendW, chartH).padTop(6f).padRight(8f).top()
+        sankeyCell = add(sankey).size(sankeyW, chartH).padTop(6f).top()
+        row()
+        trendHintCell = add(trendHint).width(trendW).left().top().padTop(4f).padRight(8f)
+        sankeyInfoCell = add(sankeyInfo).width(sankeyW).left().top().padTop(4f)
+        row()
+
+        setWindow(30)
+        refreshStats()
+        pack()
+    }
+
+    fun recordMinuteSample(sample: HistoricalSample) {
+        val h = V3RuntimeState.history
+        if (h.isNotEmpty() && h[h.size - 1].minuteMark == sample.minuteMark) {
+            h[h.size - 1] = sample
+        } else {
+            h.add(sample)
+        }
+        while (h.size > MAX_SAMPLES) h.removeAt(0)
+        dirty = true
+    }
+
+    fun show() {
+        isOpen = true
+        isVisible = true
+        touchable = Touchable.enabled
+        clearActions()
+        color.a = 0f
+        addAction(Actions.fadeIn(0.18f))
+        dirty = true
+        statTimer = 0f
+        refreshStats()
+        toFront()
+    }
+
+    fun hide() {
+        if (!isOpen && !isVisible) return
+        isOpen = false
+        touchable = Touchable.disabled
+        clearActions()
+        addAction(Actions.sequence(Actions.fadeOut(0.15f), Actions.run(Runnable { isVisible = false })))
+    }
+
+    fun resize(stageWidth: Float, stageHeight: Float, center: Boolean = true) {
+        val availW = min(max(stageWidth - 24f, 320f), 860f)
+        val inner = availW - 24f
+        trendW = max(150f, inner * 0.56f - 4f)
+        sankeyW = max(130f, inner * 0.44f - 4f)
+        chartH = (stageHeight - 230f).coerceIn(110f, 260f)
+        trend.prefW = trendW
+        trend.prefH = chartH
+        sankey.prefW = sankeyW
+        sankey.prefH = chartH
+        trendCell.size(trendW, chartH)
+        sankeyCell.size(sankeyW, chartH)
+        trendHintCell.width(trendW)
+        sankeyInfoCell.width(sankeyW)
+        invalidateHierarchy()
+        pack()
+        if (center) {
+            setPosition(
+                MathUtils.round((stageWidth - width) / 2f).toFloat(),
+                MathUtils.round((stageHeight - height) / 2f).toFloat()
+            )
+        }
+    }
+
+    override fun act(delta: Float) {
+        super.act(delta)
+        if (!isOpen) return
+        statTimer += delta
+        if (dirty || statTimer >= 0.4f) {
+            statTimer = 0f
+            dirty = false
+            refreshStats()
+        }
+    }
+
+    private fun setWindow(count: Int) {
+        windowCount = count
+        trend.windowCount = count
+        sankey.windowCount = count
+        for (i in windowChips.indices) {
+            windowChips[i].color.a = if (windowOptions[i] == count) 1f else 0.45f
+        }
+        dirty = true
+        refreshStats()
+    }
+
+    private fun refreshStats() {
+        val s = V3RuntimeState
+
+        modeChip.setText("Mode: " + s.gameMode.label)
+        applyChipStyle(
+            modeChip,
+            when (s.gameMode) {
+                GameMode.EASY -> "chip-sage"
+                GameMode.MEDIUM -> "chip-peach"
+                GameMode.HARDCORE -> "chip-coral"
+            },
+            "small"
+        )
+
+        val rep = s.factoryReputation.coerceIn(0f, 100f)
+        repChip.setText("Reputasi " + f1(rep) + "%")
+        applyChipStyle(repChip, if (rep >= 80f) "chip-sage" else if (rep >= 50f) "chip-peach" else "chip-coral", "small")
+        repBar.fraction = rep / 100f
+        repBar.fill.set(if (rep >= 80f) C_OUTPUT else if (rep >= 50f) C_WASTE else C_DEFECT)
+
+        val good = s.totalGoodItems
+        val bad = s.totalDefectItems
+        val tot = good + bad
+        if (tot > 0) {
+            val dpmo = bad.toDouble() / tot.toDouble() * 1_000_000.0
+            val sigma = sigmaLevel(dpmo)
+            val sigStr = if (dpmo <= 0.0) "6.0+" else f1(sigma.toFloat())
+            dpmoChip.setText("DPMO " + fInt(Math.round(dpmo)) + " | Sigma " + sigStr)
+            applyChipStyle(dpmoChip, if (sigma >= 4.0) "chip-sage" else if (sigma >= 3.0) "chip-peach" else "chip-coral", "small")
+            yieldChip.setText("Yield " + f1(good.toFloat() / tot * 100f) + "%")
+        } else {
+            dpmoChip.setText("DPMO 0 | Sigma -")
+            applyChipStyle(dpmoChip, "chip-sage", "small")
+            yieldChip.setText("Yield 100.0%")
+        }
+        goodChip.setText("Good " + fInt(good.toLong()))
+        defectChip.setText("Cacat " + fInt(bad.toLong()))
+        applyChipStyle(defectChip, if (bad > 0) "chip-coral" else "chip-sky", "small")
+        val bn = s.activeBottleneckCount
+        bottleneckChip.setText("Bottleneck $bn")
+        applyChipStyle(bottleneckChip, if (bn <= 0) "chip-sage" else if (bn <= 2) "chip-peach" else "chip-coral", "small")
+
+        val scrub = trend.scrubSample()
+        val ref = scrub ?: (if (s.history.isNotEmpty()) s.history[s.history.size - 1] else null)
+        if (ref != null) {
+            legendChips[0].setText("Output " + f1(ref.outputPerMin) + "/m")
+            legendChips[1].setText("Daya " + f1(ref.powerKw) + " kW")
+            legendChips[2].setText("Limbah " + f1(ref.wastePerMin) + "/m")
+            legendChips[3].setText("Cacat " + f1(ref.defectRatePercent) + "%")
+        } else {
+            legendChips[0].setText("Output -")
+            legendChips[1].setText("Daya -")
+            legendChips[2].setText("Limbah -")
+            legendChips[3].setText("Cacat -")
+        }
+
+        trendHint.setText(
+            if (scrub != null) "Menit " + scrub.minuteMark + " dipilih. Sentuh Live untuk kembali ke data terbaru."
+            else "Tiap garis memakai skala sendiri (0 sampai maks). Sentuh grafik untuk nilai per menit."
+        )
+        sankeyInfo.setText(sankey.infoText())
+    }
+
+    private fun makeLabel(text: String, vararg styles: String): Label {
+        for (st in styles) {
+            if (uiSkin.has(st, Label.LabelStyle::class.java)) return Label(text, uiSkin, st)
+        }
+        return Label(text, uiSkin)
+    }
+
+    private fun makeChip(text: String, vararg styles: String): Label {
+        val l = makeLabel(text, *styles)
+        l.setAlignment(Align.center)
+        return l
+    }
+
+    private fun applyChipStyle(label: Label, vararg styles: String) {
+        for (st in styles) {
+            if (uiSkin.has(st, Label.LabelStyle::class.java)) {
+                val style = uiSkin.get(st, Label.LabelStyle::class.java)
+                if (label.style !== style) label.style = style
+                return
+            }
+        }
+    }
+
+    private fun makeCloseButton(): Actor {
+        val btn: Actor = if (uiSkin.has("pill-coral", Label.LabelStyle::class.java)) {
+            val l = Label("Tutup", uiSkin, "pill-coral")
+            l.setAlignment(Align.center)
+            l
+        } else if (uiSkin.has("pill-coral", TextButton.TextButtonStyle::class.java)) {
+            TextButton("Tutup", uiSkin, "pill-coral")
+        } else {
+            makeChip("Tutup", "chip-coral", "small")
+        }
+        btn.touchable = Touchable.enabled
+        btn.addListener(object : ClickListener() {
+            override fun clicked(event: InputEvent?, x: Float, y: Float) {
+                hide()
+                onClose()
+            }
+        })
+        return btn
+    }
+}
+
+================================================================================
+FILE_PATH: ./android/src/main/kotlin/com/factorysim/endfield/ui/V4TacticalHud.kt
+================================================================================
+package com.factorysim.endfield.ui
+
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.Pixmap
+import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.graphics.g2d.Batch
+import com.badlogic.gdx.graphics.g2d.BitmapFont
+import com.badlogic.gdx.graphics.g2d.GlyphLayout
+import com.badlogic.gdx.graphics.g2d.NinePatch
+import com.badlogic.gdx.graphics.g2d.TextureRegion
+import com.badlogic.gdx.scenes.scene2d.Actor
+import com.badlogic.gdx.scenes.scene2d.Group
+import com.badlogic.gdx.scenes.scene2d.InputEvent
+import com.badlogic.gdx.scenes.scene2d.InputListener
+import com.badlogic.gdx.scenes.scene2d.Stage
+import com.badlogic.gdx.scenes.scene2d.Touchable
+import com.badlogic.gdx.scenes.scene2d.actions.Actions
+import com.badlogic.gdx.scenes.scene2d.ui.Image
+import com.badlogic.gdx.scenes.scene2d.ui.Label
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
+import com.badlogic.gdx.scenes.scene2d.ui.Skin
+import com.badlogic.gdx.scenes.scene2d.ui.Table
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable
+import com.badlogic.gdx.scenes.scene2d.utils.NinePatchDrawable
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable
+import com.badlogic.gdx.utils.Align
+import com.badlogic.gdx.utils.Scaling
+import com.factorysim.endfield.core.*
+import com.factorysim.endfield.render.*
+import com.factorysim.endfield.world.*
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal enum class TacTone { NEUTRAL, CYAN, AMBER, EMERALD, RED }
+internal enum class TacEdge { NONE, TOP, BOTTOM, LEFT }
+internal enum class TacCategory(val label: String, val tone: TacTone) {
+    LOGISTIK("Logistik", TacTone.CYAN),
+    PRODUKSI("Produksi", TacTone.AMBER),
+    UTILITAS("Utilitas", TacTone.EMERALD)
+}
+
+/** Tiny supersampled vector-style glyph painter (unit coordinates 0..1). */
+private class TacGlyph(private val p: Pixmap) {
+    private val s = p.width.toFloat()
+    var ox = 0f
+    var oy = 0f
+    var sc = 1f
+    private fun gx(v: Float): Int = ((ox + v * sc) * s).roundToInt()
+    private fun gy(v: Float): Int = ((oy + v * sc) * s).roundToInt()
+    private fun gl(v: Float): Int = max(1, (v * sc * s).roundToInt())
+    fun solid() { p.setColor(1f, 1f, 1f, 1f) }
+    fun erase() { p.setColor(0f, 0f, 0f, 0f) }
+    fun rect(x: Float, y: Float, w: Float, h: Float) { p.fillRectangle(gx(x), gy(y), gl(w), gl(h)) }
+    fun circle(cx: Float, cy: Float, r: Float) { p.fillCircle(gx(cx), gy(cy), gl(r)) }
+    fun tri(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
+        p.fillTriangle(gx(x1), gy(y1), gx(x2), gy(y2), gx(x3), gy(y3))
+    }
+    fun line(x1: Float, y1: Float, x2: Float, y2: Float, t: Float) {
+        val ax = gx(x1).toFloat()
+        val ay = gy(y1).toFloat()
+        val bx = gx(x2).toFloat()
+        val by = gy(y2).toFloat()
+        val steps = max(1, hypot(bx - ax, by - ay).roundToInt())
+        val r = max(1, gl(t) / 2)
+        for (i in 0..steps) {
+            val f = i.toFloat() / steps
+            p.fillCircle((ax + (bx - ax) * f).roundToInt(), (ay + (by - ay) * f).roundToInt(), r)
+        }
+    }
+    fun ring(cx: Float, cy: Float, r: Float, t: Float) {
+        solid(); circle(cx, cy, r); erase(); circle(cx, cy, r - t); solid()
+    }
+}
+
+private val GEN_ANY = arrayOf("generat", "genkw", "supply", "poweroutput", "powerproduc")
+private val GEN_NONE = arrayOf("batt", "consum", "used", "demand", "load", "item", "permin", "oee", "waste", "defect", "throughput", "cap", "max")
+private val USED_ANY = arrayOf("powerused", "usedkw", "used", "consum", "demand", "powerload", "loadkw")
+private val USED_NONE = arrayOf("batt", "item", "waste", "defect", "permin")
+private val BATT_ANY = arrayOf("batt")
+private val BATT_NONE = arrayOf("capacity", "max", "cap")
+private val BATT_CAP_ANY = arrayOf("batterycap", "battcap", "batterymax", "battmax")
+private val OEE_ANY = arrayOf("oee")
+private val OEE_NONE = arrayOf("target", "goal", "best", "worst")
+private val TP_ANY = arrayOf("throughput", "permin", "perminute", "itemsperm", "ipm")
+private val NO_TOKENS = arrayOf<String>()
+
+/** Reads numeric telemetry out of FactoryStatus by reflection (field names are not part of the frozen contract). */
+private object TacStatusReader {
+    fun collect(source: Any?, prefix: String, depth: Int, out: LinkedHashMap<String, Float>) {
+        if (source == null || depth > 1) return
+        val cls = source.javaClass
+        try {
+            for (m in cls.methods) {
+                if (m.parameterTypes.isNotEmpty() || m.declaringClass == Any::class.java) continue
+                val n = m.name
+                val key = when {
+                    n == "getClass" -> continue
+                    n.startsWith("get") && n.length > 3 -> n.substring(3)
+                    n.startsWith("is") && n.length > 2 -> n.substring(2)
+                    else -> continue
+                }
+                val r = try { m.invoke(source) } catch (e: Throwable) { null }
+                accept(prefix + key, r, depth, out)
+            }
+            var c: Class<*>? = cls
+            while (c != null && c != Any::class.java) {
+                for (f in c.declaredFields) {
+                    if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
+                    val r = try {
+                        f.isAccessible = true
+                        f.get(source)
+                    } catch (e: Throwable) {
+                        null
+                    }
+                    accept(prefix + f.name, r, depth, out)
+                }
+                c = c.superclass
+            }
+        } catch (e: Throwable) {
+        }
+    }
+
+    private fun accept(key: String, r: Any?, depth: Int, out: LinkedHashMap<String, Float>) {
+        if (r == null) return
+        if (r is Number) {
+            val v = r.toFloat()
+            if (!v.isNaN() && !out.containsKey(key)) out[key] = v
+            return
+        }
+        if (depth < 1 && r.javaClass.name.startsWith("com.factorysim")) collect(r, "$key.", depth + 1, out)
+    }
+
+    fun find(map: Map<String, Float>, any: Array<String>, none: Array<String>): Pair<Float, String>? {
+        for ((k, v) in map) {
+            val lk = k.lowercase().replace(".", "").replace("_", "")
+            var bad = false
+            for (n in none) {
+                if (lk.contains(n)) { bad = true; break }
+            }
+            if (bad) continue
+            for (a in any) {
+                if (lk.contains(a)) return Pair(v, k)
+            }
+        }
+        return null
+    }
+}
+
+internal object TacticalArt {
+    val TEXT: Color = Color.valueOf("E8EEF5FF")
+    val MUTED: Color = Color.valueOf("8A97A8FF")
+    val AMBER: Color = Color.valueOf("FFB020FF")
+    val CYAN: Color = Color.valueOf("22D3EEFF")
+    val EMERALD: Color = Color.valueOf("34D399FF")
+    val RED: Color = Color.valueOf("FF5A4FFF")
+    val GRAY: Color = Color.valueOf("6B7685FF")
+    val PANEL: Color = Color.valueOf("11161EE0")
+    val PANEL_SOLID: Color = Color.valueOf("11161EF5")
+    val CARD: Color = Color.valueOf("19212CF2")
+    val TRACK: Color = Color.valueOf("0A0E14F0")
+    val EDGE: Color = Color.valueOf("2B3645FF")
+
+    fun toneColor(tone: TacTone): Color = when (tone) {
+        TacTone.NEUTRAL -> TEXT
+        TacTone.CYAN -> CYAN
+        TacTone.AMBER -> AMBER
+        TacTone.EMERALD -> EMERALD
+        TacTone.RED -> RED
+    }
+
+    fun toneFill(tone: TacTone, pressed: Boolean): Color = when (tone) {
+        TacTone.NEUTRAL -> Color.valueOf(if (pressed) "121923F5" else "1B2430F2")
+        TacTone.CYAN -> Color.valueOf(if (pressed) "082A32F5" else "0E3A44F2")
+        TacTone.AMBER -> Color.valueOf(if (pressed) "2E2108F5" else "3F2E0BF2")
+        TacTone.EMERALD -> Color.valueOf(if (pressed) "092D21F5" else "0E3D2DF2")
+        TacTone.RED -> Color.valueOf(if (pressed) "2F1014F5" else "40161AF2")
+    }
+
+    fun toneEdge(tone: TacTone): Color = when (tone) {
+        TacTone.NEUTRAL -> Color.valueOf("2E3B4CFF")
+        TacTone.CYAN -> Color.valueOf("22D3EEE0")
+        TacTone.AMBER -> Color.valueOf("FFB020E0")
+        TacTone.EMERALD -> Color.valueOf("34D399E0")
+        TacTone.RED -> Color.valueOf("FF5A4FE0")
+    }
+
+    // ------------------------------------------------------------------ fonts
+
+    fun fontBody(skin: Skin): BitmapFont = pickFont(skin, "font-body")
+    fun fontSmall(skin: Skin): BitmapFont = pickFont(skin, "font-small")
+
+    private fun pickFont(skin: Skin, preferred: String): BitmapFont {
+        if (skin.has(preferred, BitmapFont::class.java)) return skin.get(preferred, BitmapFont::class.java)
+        if (skin.has("default", Label.LabelStyle::class.java)) return skin.get("default", Label.LabelStyle::class.java).font
+        if (skin.has("default", BitmapFont::class.java)) return skin.get("default", BitmapFont::class.java)
+        val existing = skin.getAll(BitmapFont::class.java)?.values()?.firstOrNull()
+        if (existing != null) return existing
+        val created = BitmapFont()
+        skin.add("v4-font", created, BitmapFont::class.java)
+        return created
+    }
+
+    fun labelStyle(font: BitmapFont, color: Color): Label.LabelStyle = Label.LabelStyle(font, Color(color))
+
+    // ------------------------------------------------------------------ drawables
+
+    fun whiteRegion(skin: Skin): TextureRegionDrawable {
+        val key = "v4-white"
+        val texture = if (skin.has(key, Texture::class.java)) {
+            skin.get(key, Texture::class.java)
+        } else {
+            val pm = Pixmap(4, 4, Pixmap.Format.RGBA8888)
+            pm.setColor(Color.WHITE)
+            pm.fill()
+            val created = Texture(pm)
+            pm.dispose()
+            skin.add(key, created, Texture::class.java)
+            created
+        }
+        return TextureRegionDrawable(TextureRegion(texture))
+    }
+
+    fun slate(skin: Skin, fill: Color, edge: Color, accent: Color?, side: TacEdge, radius: Int): NinePatchDrawable {
+        val key = "v4s-$fill-$edge-${accent ?: "none"}-$side-$radius"
+        val texture = if (skin.has(key, Texture::class.java)) {
+            skin.get(key, Texture::class.java)
+        } else {
+            val created = makeSlate(fill, edge, accent, side, radius)
+            skin.add(key, created, Texture::class.java)
+            created
+        }
+        val split = radius + 2
+        val drawable = NinePatchDrawable(NinePatch(texture, split, split, split, split))
+        drawable.leftWidth = 0f
+        drawable.rightWidth = 0f
+        drawable.topHeight = 0f
+        drawable.bottomHeight = 0f
+        drawable.minWidth = 0f
+        drawable.minHeight = 0f
+        return drawable
+    }
+
+    private fun makeSlate(fill: Color, edge: Color, accent: Color?, side: TacEdge, radius: Int): Texture {
+        val split = radius + 2
+        val size = split * 2 + 2
+        val half = size / 2f
+        val pm = Pixmap(size, size, Pixmap.Format.RGBA8888)
+        pm.blending = Pixmap.Blending.None
+        for (py in 0 until size) {
+            for (px in 0 until size) {
+                val fx = px + 0.5f - half
+                val fy = py + 0.5f - half
+                val qx = abs(fx) - (half - radius)
+                val qy = abs(fy) - (half - radius)
+                val ox = max(qx, 0f)
+                val oy = max(qy, 0f)
+                val d = sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0f) - radius
+                val cov = (0.5f - d).coerceIn(0f, 1f)
+                var base = fill
+                if (d > -1.5f) {
+                    base = edge
+                } else if (accent != null) {
+                    val onAccent = when (side) {
+                        TacEdge.TOP -> py in 2..4
+                        TacEdge.BOTTOM -> py in (size - 5)..(size - 3)
+                        TacEdge.LEFT -> px in 2..4
+                        TacEdge.NONE -> false
+                    }
+                    if (onAccent) base = accent
+                }
+                pm.drawPixel(px, py, Color.rgba8888(base.r, base.g, base.b, base.a * cov))
+            }
+        }
+        val texture = Texture(pm)
+        texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+        pm.dispose()
+        return texture
+    }
+
+    // ------------------------------------------------------------------ icons
+
+    fun icon(skin: Skin, name: String): TextureRegionDrawable {
+        val key = "v4i-$name"
+        val texture = if (skin.has(key, Texture::class.java)) {
+            skin.get(key, Texture::class.java)
+        } else {
+            val created = makeIcon(name)
+            skin.add(key, created, Texture::class.java)
+            created
+        }
+        return TextureRegionDrawable(TextureRegion(texture))
+    }
+
+    private fun makeIcon(name: String): Texture {
+        val big = Pixmap(128, 128, Pixmap.Format.RGBA8888)
+        big.blending = Pixmap.Blending.None
+        big.setColor(0f, 0f, 0f, 0f)
+        big.fill()
+        val g = TacGlyph(big)
+        g.solid()
+        paint(g, name)
+        val small = Pixmap(64, 64, Pixmap.Format.RGBA8888)
+        small.blending = Pixmap.Blending.None
+        for (y in 0 until 64) {
+            for (x in 0 until 64) {
+                var a = 0
+                for (dy in 0..1) {
+                    for (dx in 0..1) {
+                        a += big.getPixel(x * 2 + dx, y * 2 + dy) and 0xFF
+                    }
+                }
+                val avg = (a / 4).coerceIn(0, 255)
+                small.drawPixel(x, y, (255 shl 24) or (255 shl 16) or (255 shl 8) or avg)
+            }
+        }
+        val texture = Texture(small)
+        texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+        big.dispose()
+        small.dispose()
+        return texture
+    }
+
+    private fun boltShape(g: TacGlyph) {
+        g.tri(0.62f, 0.04f, 0.22f, 0.56f, 0.54f, 0.56f)
+        g.tri(0.46f, 0.44f, 0.78f, 0.44f, 0.38f, 0.96f)
+    }
+
+    private fun paint(g: TacGlyph, name: String) {
+        when (name) {
+            "bolt" -> boltShape(g)
+            "battery" -> {
+                g.rect(0.10f, 0.30f, 0.72f, 0.40f); g.rect(0.82f, 0.42f, 0.08f, 0.16f)
+                g.erase(); g.rect(0.16f, 0.36f, 0.60f, 0.28f)
+                g.solid(); g.rect(0.20f, 0.40f, 0.14f, 0.20f); g.rect(0.38f, 0.40f, 0.14f, 0.20f); g.rect(0.56f, 0.40f, 0.16f, 0.20f)
+            }
+            "gauge" -> {
+                g.circle(0.5f, 0.62f, 0.40f)
+                g.erase(); g.circle(0.5f, 0.62f, 0.29f); g.rect(0f, 0.62f, 1f, 0.5f)
+                g.solid(); g.rect(0.10f, 0.62f, 0.80f, 0.07f)
+                g.line(0.5f, 0.62f, 0.72f, 0.34f, 0.09f); g.circle(0.5f, 0.62f, 0.08f)
+            }
+            "flow" -> {
+                g.line(0.18f, 0.20f, 0.46f, 0.50f, 0.11f); g.line(0.46f, 0.50f, 0.18f, 0.80f, 0.11f)
+                g.line(0.50f, 0.20f, 0.78f, 0.50f, 0.11f); g.line(0.78f, 0.50f, 0.50f, 0.80f, 0.11f)
+            }
+            "heat" -> {
+                val c = floatArrayOf(0.2f, 0.5f, 0.8f)
+                val r = arrayOf(
+                    floatArrayOf(0.07f, 0.10f, 0.07f),
+                    floatArrayOf(0.10f, 0.16f, 0.10f),
+                    floatArrayOf(0.07f, 0.10f, 0.07f)
+                )
+                for (iy in 0..2) for (ix in 0..2) g.circle(c[ix], c[iy], r[iy][ix])
+            }
+            "chart" -> {
+                g.rect(0.14f, 0.52f, 0.17f, 0.36f); g.rect(0.41f, 0.30f, 0.17f, 0.58f); g.rect(0.68f, 0.12f, 0.17f, 0.76f)
+                g.rect(0.08f, 0.90f, 0.84f, 0.05f)
+            }
+            "menu" -> {
+                g.line(0.18f, 0.24f, 0.82f, 0.24f, 0.10f); g.line(0.18f, 0.50f, 0.82f, 0.50f, 0.10f); g.line(0.18f, 0.76f, 0.82f, 0.76f, 0.10f)
+            }
+            "chevron_up" -> { g.line(0.20f, 0.65f, 0.50f, 0.35f, 0.12f); g.line(0.50f, 0.35f, 0.80f, 0.65f, 0.12f) }
+            "chevron_down" -> { g.line(0.20f, 0.35f, 0.50f, 0.65f, 0.12f); g.line(0.50f, 0.65f, 0.80f, 0.35f, 0.12f) }
+            "rotate" -> {
+                g.circle(0.5f, 0.5f, 0.36f)
+                g.erase(); g.circle(0.5f, 0.5f, 0.24f); g.tri(0.5f, 0.5f, 0.98f, 0.05f, 0.98f, 0.5f)
+                g.solid(); g.tri(0.60f, 0.02f, 0.60f, 0.44f, 0.94f, 0.23f)
+            }
+            "close" -> { g.line(0.22f, 0.22f, 0.78f, 0.78f, 0.12f); g.line(0.78f, 0.22f, 0.22f, 0.78f, 0.12f) }
+            "gear" -> {
+                g.circle(0.5f, 0.5f, 0.27f)
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4.0
+                    val cx = cos(a).toFloat()
+                    val cy = sin(a).toFloat()
+                    g.line(0.5f + cx * 0.28f, 0.5f + cy * 0.28f, 0.5f + cx * 0.42f, 0.5f + cy * 0.42f, 0.14f)
+                }
+                g.erase(); g.circle(0.5f, 0.5f, 0.11f)
+            }
+            "wrench" -> {
+                g.line(0.24f, 0.76f, 0.62f, 0.38f, 0.15f); g.circle(0.68f, 0.32f, 0.22f); g.circle(0.22f, 0.78f, 0.09f)
+                g.erase(); g.tri(0.70f, 0.30f, 1.0f, 0.08f, 1.0f, 0.34f)
+            }
+            "save" -> {
+                g.rect(0.14f, 0.14f, 0.72f, 0.72f)
+                g.erase(); g.rect(0.30f, 0.14f, 0.34f, 0.24f); g.rect(0.28f, 0.54f, 0.44f, 0.32f)
+                g.solid(); g.rect(0.34f, 0.62f, 0.32f, 0.07f); g.rect(0.34f, 0.74f, 0.32f, 0.07f)
+            }
+            "trash" -> {
+                g.rect(0.26f, 0.34f, 0.48f, 0.54f); g.rect(0.18f, 0.22f, 0.64f, 0.08f); g.rect(0.40f, 0.12f, 0.20f, 0.10f)
+                g.erase(); g.rect(0.36f, 0.44f, 0.07f, 0.36f); g.rect(0.57f, 0.44f, 0.07f, 0.36f)
+            }
+            "user" -> {
+                g.circle(0.5f, 0.30f, 0.17f); g.rect(0.28f, 0.24f, 0.44f, 0.06f); g.circle(0.5f, 0.95f, 0.34f)
+            }
+            "robot" -> {
+                g.rect(0.16f, 0.84f, 0.68f, 0.09f)
+                g.line(0.5f, 0.84f, 0.36f, 0.48f, 0.11f); g.line(0.36f, 0.48f, 0.66f, 0.30f, 0.11f)
+                g.circle(0.36f, 0.48f, 0.10f); g.circle(0.5f, 0.84f, 0.09f)
+                g.line(0.66f, 0.30f, 0.82f, 0.20f, 0.08f); g.line(0.66f, 0.30f, 0.84f, 0.38f, 0.08f)
+            }
+            "check" -> { g.line(0.20f, 0.55f, 0.42f, 0.76f, 0.12f); g.line(0.42f, 0.76f, 0.82f, 0.28f, 0.12f) }
+            "template" -> {
+                g.rect(0.12f, 0.12f, 0.34f, 0.34f); g.rect(0.54f, 0.12f, 0.34f, 0.34f)
+                g.rect(0.12f, 0.54f, 0.34f, 0.34f); g.rect(0.54f, 0.54f, 0.34f, 0.34f)
+            }
+            "sound" -> {
+                g.ring(0.5f, 0.5f, 0.30f, 0.07f)
+                g.erase(); g.rect(0f, 0f, 0.5f, 1f)
+                g.solid(); g.rect(0.12f, 0.38f, 0.14f, 0.24f)
+                g.tri(0.26f, 0.38f, 0.26f, 0.62f, 0.48f, 0.80f); g.tri(0.26f, 0.38f, 0.48f, 0.20f, 0.48f, 0.80f)
+            }
+            "music" -> {
+                g.circle(0.32f, 0.76f, 0.14f); g.line(0.44f, 0.76f, 0.44f, 0.20f, 0.08f); g.line(0.44f, 0.20f, 0.78f, 0.36f, 0.10f)
+            }
+            "box_in" -> {
+                g.rect(0.12f, 0.40f, 0.76f, 0.50f)
+                g.erase(); g.rect(0.20f, 0.48f, 0.60f, 0.34f)
+                g.solid(); g.line(0.5f, 0.06f, 0.5f, 0.60f, 0.10f); g.tri(0.30f, 0.46f, 0.70f, 0.46f, 0.5f, 0.74f)
+            }
+            "box_out" -> {
+                g.rect(0.12f, 0.40f, 0.76f, 0.50f)
+                g.erase(); g.rect(0.20f, 0.48f, 0.60f, 0.34f)
+                g.solid(); g.line(0.5f, 0.74f, 0.5f, 0.22f, 0.10f); g.tri(0.30f, 0.30f, 0.70f, 0.30f, 0.5f, 0.02f)
+            }
+            "conveyor" -> {
+                g.rect(0.14f, 0.56f, 0.72f, 0.20f); g.circle(0.16f, 0.66f, 0.12f); g.circle(0.84f, 0.66f, 0.12f)
+                g.erase(); g.circle(0.16f, 0.66f, 0.045f); g.circle(0.84f, 0.66f, 0.045f)
+                g.solid(); g.line(0.16f, 0.32f, 0.58f, 0.32f, 0.09f); g.tri(0.56f, 0.16f, 0.56f, 0.48f, 0.86f, 0.32f)
+            }
+            "crusher" -> {
+                g.tri(0.12f, 0.12f, 0.88f, 0.12f, 0.50f, 0.52f)
+                g.ring(0.35f, 0.74f, 0.17f, 0.06f); g.ring(0.65f, 0.74f, 0.17f, 0.06f)
+                g.circle(0.35f, 0.74f, 0.05f); g.circle(0.65f, 0.74f, 0.05f)
+            }
+            "smelter" -> {
+                g.rect(0.16f, 0.34f, 0.60f, 0.56f); g.rect(0.60f, 0.10f, 0.12f, 0.26f)
+                g.erase(); g.rect(0.34f, 0.62f, 0.24f, 0.28f); g.circle(0.46f, 0.62f, 0.12f)
+                g.solid(); g.tri(0.46f, 0.60f, 0.37f, 0.88f, 0.55f, 0.88f)
+            }
+            "solar" -> {
+                g.rect(0.10f, 0.50f, 0.80f, 0.36f)
+                g.erase(); g.rect(0.36f, 0.50f, 0.03f, 0.36f); g.rect(0.61f, 0.50f, 0.03f, 0.36f); g.rect(0.10f, 0.66f, 0.80f, 0.03f)
+                g.solid(); g.circle(0.5f, 0.26f, 0.11f)
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4.0
+                    val cx = cos(a).toFloat()
+                    val cy = sin(a).toFloat()
+                    g.line(0.5f + cx * 0.18f, 0.26f + cy * 0.18f, 0.5f + cx * 0.27f, 0.26f + cy * 0.27f, 0.05f)
+                }
+            }
+            "pole" -> {
+                g.line(0.5f, 0.10f, 0.5f, 0.94f, 0.09f); g.line(0.22f, 0.28f, 0.78f, 0.28f, 0.08f); g.line(0.32f, 0.48f, 0.68f, 0.48f, 0.08f)
+                g.circle(0.22f, 0.28f, 0.06f); g.circle(0.78f, 0.28f, 0.06f)
+            }
+            "substation" -> {
+                g.rect(0.16f, 0.42f, 0.68f, 0.48f)
+                g.line(0.32f, 0.42f, 0.32f, 0.14f, 0.07f); g.line(0.68f, 0.42f, 0.68f, 0.14f, 0.07f)
+                g.circle(0.32f, 0.12f, 0.06f); g.circle(0.68f, 0.12f, 0.06f)
+                g.erase()
+                g.ox = 0.34f; g.oy = 0.50f; g.sc = 0.32f
+                boltShape(g)
+                g.ox = 0f; g.oy = 0f; g.sc = 1f
+                g.solid()
+            }
+            else -> paint(g, "gear")
+        }
+    }
+
+    // ------------------------------------------------------------------ machine metadata
+
+    fun prettify(raw: String): String =
+        raw.split('_', ' ').filter { it.isNotEmpty() }
+            .joinToString(" ") { w -> w.substring(0, 1).uppercase() + w.substring(1).lowercase() }
+
+    fun categoryOf(type: MachineType): TacCategory {
+        val n = type.name
+        return when {
+            n.contains("POWER") || n.contains("SOLAR") || n.contains("SUBSTATION") ||
+                n.contains("BATTERY") || n.contains("GENERATOR") -> TacCategory.UTILITAS
+            n.contains("CONVEY") || n.contains("BELT") || n.contains("STORAGE") || n.contains("SPLIT") ||
+                n.contains("MERGE") || n.contains("JUNCTION") || n.contains("SORT") || n.contains("ROUTER") ||
+                n.contains("BRIDGE") -> TacCategory.LOGISTIK
+            else -> TacCategory.PRODUKSI
+        }
+    }
+
+    fun iconFor(type: MachineType): String {
+        val n = type.name
+        return when {
+            n.contains("CRUSH") || n.contains("GRIND") || n.contains("MILL") -> "crusher"
+            n.contains("SMELT") || n.contains("FURNACE") || n.contains("FOUNDRY") || n.contains("KILN") -> "smelter"
+            n.contains("CONVEY") || n.contains("BELT") -> "conveyor"
+            n.contains("SOLAR") -> "solar"
+            n.contains("SUBSTATION") -> "substation"
+            n.contains("POLE") -> "pole"
+            n.contains("BATTERY") -> "battery"
+            n.contains("GENERATOR") || n.contains("POWER") -> "bolt"
+            n.contains("STORAGE") && n.contains("OUT") -> "box_out"
+            n.contains("STORAGE") -> "box_in"
+            n.contains("SPLIT") || n.contains("MERGE") || n.contains("JUNCTION") || n.contains("ROUTER") || n.contains("SORT") -> "flow"
+            n.contains("ASSEMBL") || n.contains("PACK") || n.contains("CRAFT") -> "template"
+            else -> "gear"
+        }
+    }
+}
+
+/** Flat tactical button: optional icon + optional caption on a slate plate. */
+internal class TacticalButton(
+    private val skin: Skin,
+    iconName: String?,
+    text: String?,
+    tone: TacTone,
+    iconSize: Float,
+    private val onClick: () -> Unit
+) : Table() {
+    private val btnFont: BitmapFont = TacticalArt.fontSmall(skin)
+    private val iconImage: Image? = if (iconName != null) Image(TacticalArt.icon(skin, iconName)) else null
+    private val captionLabel: Label? =
+        if (text != null) Label(text, Label.LabelStyle(btnFont, Color(TacticalArt.TEXT))) else null
+    private var toneNow: TacTone = tone
+    private var upDrawable: Drawable =
+        TacticalArt.slate(skin, TacticalArt.toneFill(tone, false), TacticalArt.toneEdge(tone), null, TacEdge.NONE, 6)
+    private var downDrawable: Drawable =
+        TacticalArt.slate(skin, TacticalArt.toneFill(tone, true), TacticalArt.toneEdge(tone), null, TacEdge.NONE, 6)
+    var clickable: Boolean = true
+
+    init {
+        touchable = Touchable.enabled
+        val h = btnFont.lineHeight
+        val padH = if (text == null) h * 0.2f else h * 0.5f
+        pad(h * 0.15f, padH, h * 0.15f, padH)
+        background = upDrawable
+        if (iconImage != null) {
+            iconImage.setScaling(Scaling.fit)
+            add(iconImage).size(iconSize)
+        }
+        if (captionLabel != null) {
+            add(captionLabel).padLeft(if (iconImage != null) h * 0.3f else 0f)
+        }
+        applyIconTint()
+        addListener(object : ClickListener() {
+            override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean {
+                if (clickable) background = downDrawable
+                return super.touchDown(event, x, y, pointer, button)
+            }
+
+            override fun touchUp(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int) {
+                background = upDrawable
+                super.touchUp(event, x, y, pointer, button)
+            }
+
+            override fun clicked(event: InputEvent?, x: Float, y: Float) {
+                if (clickable) onClick()
+            }
+        })
+    }
+
+    private fun applyIconTint() {
+        val c = if (toneNow == TacTone.NEUTRAL) TacticalArt.TEXT else TacticalArt.toneColor(toneNow)
+        iconImage?.color = Color(c)
+    }
+
+    fun setTone(newTone: TacTone) {
+        if (newTone == toneNow) return
+        toneNow = newTone
+        upDrawable = TacticalArt.slate(skin, TacticalArt.toneFill(newTone, false), TacticalArt.toneEdge(newTone), null, TacEdge.NONE, 6)
+        downDrawable = TacticalArt.slate(skin, TacticalArt.toneFill(newTone, true), TacticalArt.toneEdge(newTone), null, TacEdge.NONE, 6)
+        background = upDrawable
+        applyIconTint()
+    }
+
+    fun setText(value: String) {
+        captionLabel?.setText(value)
+    }
+
+    fun setDimmed(dim: Boolean) {
+        color.a = if (dim) 0.45f else 1f
+    }
+}
+
+/** Compact bar with overlaid caption (telemetry strip + inspector gauges). */
+internal class TacticalMeter(skin: Skin, private val meterFont: BitmapFont) : Actor() {
+    var fraction: Float = -1f
+    var text: String = ""
+    val fillColor: Color = Color(TacticalArt.EMERALD)
+    private val white = TacticalArt.whiteRegion(skin)
+    private val layout = GlyphLayout()
+    private val tmp = Color()
+
+    override fun draw(batch: Batch, parentAlpha: Float) {
+        val a = parentAlpha * color.a
+        val track = TacticalArt.TRACK
+        batch.setColor(track.r, track.g, track.b, track.a * a)
+        white.draw(batch, x, y, width, height)
+        if (fraction >= 0f) {
+            val f = fraction.coerceIn(0f, 1f)
+            batch.setColor(fillColor.r, fillColor.g, fillColor.b, 0.78f * a)
+            white.draw(batch, x, y, width * f, height)
+            if (f > 0f) {
+                batch.setColor(fillColor.r, fillColor.g, fillColor.b, a)
+                white.draw(batch, x + width * f - 2f, y, 2f, height)
+            }
+        }
+        val e = TacticalArt.EDGE
+        batch.setColor(e.r, e.g, e.b, 0.95f * a)
+        white.draw(batch, x, y, width, 1f)
+        white.draw(batch, x, y + height - 1f, width, 1f)
+        white.draw(batch, x, y, 1f, height)
+        white.draw(batch, x + width - 1f, y, 1f, height)
+        if (text.isNotEmpty()) {
+            tmp.set(TacticalArt.TEXT)
+            tmp.a *= a
+            layout.setText(meterFont, text, tmp, 0f, Align.left, false)
+            meterFont.draw(batch, layout, x + (width - layout.width) / 2f, y + (height + layout.height) / 2f)
+        }
+        batch.setColor(1f, 1f, 1f, 1f)
+    }
+}
+
+class V4TacticalHud(
+    private val uiSkin: Skin,
+    private val hostStage: Stage,
+    @Suppress("unused") private val modelFactory: ProceduralModelFactory,
+    private val statusProvider: () -> FactoryStatus
+) : Group() {
+
+    // ---------------------------------------------------------------- frozen contract
+    var onBuildSelectionChanged: ((MachineType?) -> Unit)? = null
+    var selectedBuildType: MachineType? = null
+        set(value) {
+            field = value
+            refreshCardStates()
+        }
+    var currentBuildDirection: Direction = Direction.values().first()
+        set(value) {
+            field = value
+            refreshBuildLabels()
+        }
+    var onModeChanged: (GameMode) -> Unit = {}
+    var onSaveRequested: () -> Unit = {}
+    var onResetConfirmed: () -> Unit = {}
+    var onTemplateSelected: (FactoryTemplateId, Boolean) -> Unit = { _, _ -> }
+    var onToggleHeatmap: (Boolean) -> Unit = {}
+    var onOpenAnalytics: () -> Unit = {}
+    var onToggleWorkerType: (GridCoord) -> Unit = {}
+    var onRepairMachine: (GridCoord) -> Unit = {}
+
+    // ---------------------------------------------------------------- optional extras for the master wiring
+    var inspectorProvider: ((GridCoord) -> InspectorSnapshot?)? = null
+    var onSwitchRecipe: (GridCoord) -> Unit = {}
+    var onRotateMachine: (GridCoord) -> Unit = {}
+    var onDeleteMachine: (GridCoord) -> Unit = {}
+    var onInspectorClosed: () -> Unit = {}
+
+    private enum class HudModal { NONE, RESET, TEMPLATE }
+
+    private class CardView(val root: Table, val accent: Image, val normal: Drawable, val selected: Drawable)
+
+    private val font: BitmapFont = TacticalArt.fontSmall(uiSkin)
+    private val bodyFont: BitmapFont = TacticalArt.fontBody(uiSkin)
+    private val lh: Float get() = font.lineHeight
+    private val white: TextureRegionDrawable = TacticalArt.whiteRegion(uiSkin)
+    private val stripH: Float get() = max(44f, lh * 2.1f)
+    private val btnH: Float get() = stripH - lh * 0.5f
+    private val iconSize: Float get() = max(18f, lh * 1.05f)
+    private val cardW: Float get() = max(84f, lh * 4.4f)
+    private val cardH: Float get() = lh * 5.3f
+    private val sw: Float get() = (stage ?: hostStage).width
+    private val sh: Float get() = (stage ?: hostStage).height
+
+    var topInset: Float = font.lineHeight * 0.4f
+    var sideInset: Float = font.lineHeight * 0.5f
+    var bottomInset: Float = font.lineHeight * 0.4f
+
+    val isModalOpen: Boolean get() = modalKind != HudModal.NONE
+    val isInspectorOpen: Boolean get() = inspector.isOpen
+
+    private val strip = Table()
+    private val menuCatcher = Table()
+    private val menuPanel = Table()
+    private val dockPanel = Table()
+    private val cardsRow = Table()
+    private val cardsScroll = ScrollPane(cardsRow, ScrollPane.ScrollPaneStyle())
+    private val selectionLabel = Label("", Label.LabelStyle(font, Color(Color.WHITE)))
+    private val powerBar = TacticalMeter(uiSkin, font)
+    private val batteryBar = TacticalMeter(uiSkin, font)
+    private val oeeBar = TacticalMeter(uiSkin, font)
+    private val flowBar = TacticalMeter(uiSkin, font)
+
+    private val modeButton = TacticalButton(uiSkin, null, "Easy", TacTone.EMERALD, iconSize) { cycleMode() }
+    private val heatButton = TacticalButton(uiSkin, "heat", null, TacTone.NEUTRAL, iconSize) { toggleHeatmap() }
+    private val vsmButton = TacticalButton(uiSkin, "chart", "VSM", TacTone.NEUTRAL, iconSize) { openAnalytics() }
+    private val menuButton = TacticalButton(uiSkin, "menu", "Menu", TacTone.NEUTRAL, iconSize) { setMenu(!menuOpen) }
+    private val saveItem = TacticalButton(uiSkin, "save", "Simpan Pabrik", TacTone.EMERALD, iconSize) {
+        setMenu(false)
+        showToast("Menyimpan pabrik...")
+        onSaveRequested()
+    }
+    private val templateItem = TacticalButton(uiSkin, "template", "Template Pabrik", TacTone.CYAN, iconSize) {
+        setMenu(false)
+        openModal(HudModal.TEMPLATE)
+    }
+    private val sfxItem = TacticalButton(uiSkin, "sound", "SFX: ON", TacTone.EMERALD, iconSize) { toggleSfx() }
+    private val bgmItem = TacticalButton(uiSkin, "music", "BGM: ON", TacTone.EMERALD, iconSize) { toggleBgm() }
+    private val resetItem = TacticalButton(uiSkin, "trash", "Reset Pabrik", TacTone.RED, iconSize) {
+        setMenu(false)
+        openModal(HudModal.RESET)
+    }
+    private val rotateButton = TacticalButton(uiSkin, "rotate", "Arah", TacTone.NEUTRAL, iconSize) { rotateBuild() }
+    private val cancelButton = TacticalButton(uiSkin, "close", "Batal", TacTone.RED, iconSize) { userSelect(null) }
+    private val chevronButton = TacticalButton(uiSkin, "chevron_down", null, TacTone.NEUTRAL, iconSize) { setDockOpen(false) }
+    private val dockHandle = TacticalButton(uiSkin, "chevron_up", "Bangun", TacTone.CYAN, iconSize) { setDockOpen(true) }
+    private val categoryButtons = LinkedHashMap<TacCategory, TacticalButton>()
+    private val cardViews = HashMap<MachineType, CardView>()
+    private val inspector = MachineInspectorPanel(uiSkin) { handleInspectorClosed() }
+
+    private var selectedCoord: GridCoord? = null
+    private var activeCategory = TacCategory.LOGISTIK
+    private var menuOpen = false
+    private var dockOpen = true
+    private var dockAmount = 1f
+    private var dockClosedByInspector = false
+    private var pulse = 0f
+    private var refreshTimer = 0f
+    private var lastW = 0f
+    private var lastH = 0f
+    private var stripBottomY = 0f
+    private var modalLayer: Table? = null
+    private var modalKind = HudModal.NONE
+    private var toast: Table? = null
+    private var guide: Table? = null
+    private var guideTimer = 0f
+
+    init {
+        touchable = Touchable.childrenOnly
+        buildStrip()
+        buildMenu()
+        buildDock()
+        inspector.onToggleWorker = { onToggleWorkerType(it) }
+        inspector.onRepair = { onRepairMachine(it) }
+        inspector.onRotate = { onRotateMachine(it) }
+        inspector.onDelete = { onDeleteMachine(it) }
+        addActor(menuCatcher)
+        addActor(dockPanel)
+        addActor(dockHandle)
+        addActor(inspector)
+        addActor(strip)
+        addActor(menuPanel)
+        rebuildCards()
+        refreshBuildLabels()
+        setMenu(false)
+        showGuide()
+        refreshAll()
+    }
+
+    // ================================================================ public API
+
+    fun attachTo(stage: Stage) {
+        parent?.removeActor(this, false)
+        stage.addActor(this)
+        toFront()
+        layoutAll()
+    }
+
+    fun clearSelection() {
+        selectedBuildType = null
+        selectedCoord = null
+        setMenu(false)
+        if (inspector.isOpen) inspector.hide()
+    }
+
+    fun dismissGuide() {
+        guide?.remove()
+        guide = null
+    }
+
+    fun renderPreview(delta: Float) {
+        pulse += delta
+        val sel = selectedBuildType ?: return
+        val view = cardViews[sel] ?: return
+        view.accent.color.a = 0.6f + 0.4f * sin(pulse * 4f)
+    }
+
+    fun updateSelectedTile(coord: GridCoord?, isOccupied: Boolean) {
+        if (coord != null && isOccupied) {
+            if (inspector.isOpen && selectedCoord == coord) return
+            selectedCoord = coord
+            setMenu(false)
+            openInspector(coord)
+        } else {
+            selectedCoord = null
+            if (inspector.isOpen) inspector.hide()
+        }
+    }
+
+    fun showToast(message: String) {
+        toast?.remove()
+        val box = Table()
+        box.touchable = Touchable.disabled
+        box.background = TacticalArt.slate(uiSkin, TacticalArt.PANEL_SOLID, TacticalArt.EDGE, TacticalArt.AMBER, TacEdge.LEFT, 8)
+        val label = Label(message, Label.LabelStyle(font, Color(TacticalArt.TEXT)))
+        label.setWrap(true)
+        label.setAlignment(Align.center)
+        val textWidth = min(sw * 0.8f, lh * 22f)
+        box.add(label).width(textWidth).pad(lh * 0.5f, lh * 0.9f, lh * 0.5f, lh * 0.7f)
+        box.pack()
+        box.setPosition((hostStage.width - box.width) / 2f, hostStage.height * 0.30f)
+        box.color.a = 0f
+        box.addAction(
+            Actions.sequence(
+                Actions.fadeIn(0.15f),
+                Actions.delay(2.2f),
+                Actions.fadeOut(0.3f),
+                Actions.removeActor()
+            )
+        )
+        hostStage.addActor(box)
+        toast = box
+    }
+
+    override fun act(delta: Float) {
+        super.act(delta)
+        val w = sw
+        val h = sh
+        val resized = w != lastW || h != lastH
+        val target = if (dockOpen) 1f else 0f
+        if (dockAmount != target) {
+            dockAmount += (target - dockAmount) * min(1f, delta * 14f)
+            if (abs(target - dockAmount) < 0.004f) dockAmount = target
+            positionDock()
+        }
+        refreshTimer += delta
+        if (resized || refreshTimer >= 0.25f) {
+            refreshTimer = 0f
+            refreshAll()
+        }
+        if (resized) {
+            lastW = w
+            lastH = h
+            if (modalKind != HudModal.NONE) openModal(modalKind)
+        }
+        if (guide != null) {
+            guideTimer += delta
+            if (guideTimer > 18f) dismissGuide()
+        }
+    }
+
+    override fun remove(): Boolean {
+        closeModal()
+        toast?.remove()
+        toast = null
+        return super.remove()
+    }
+
+    // ================================================================ building
+
+    private fun inputBlocker(): InputListener = object : InputListener() {
+        override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean = true
+        override fun scrolled(event: InputEvent?, x: Float, y: Float, amountX: Float, amountY: Float): Boolean = true
+    }
+
+    private fun telemetryCell(iconName: String, tint: Color, meter: TacticalMeter, width: Float): Table {
+        val cell = Table()
+        val img = Image(TacticalArt.icon(uiSkin, iconName))
+        img.setScaling(Scaling.fit)
+        img.color = Color(tint)
+        cell.add(img).size(iconSize).padRight(lh * 0.25f)
+        cell.add(meter).width(width).height(max(22f, lh * 1.25f))
+        return cell
+    }
+
+    private fun buildStrip() {
+        strip.isTransform = true
+        strip.touchable = Touchable.enabled
+        strip.addListener(inputBlocker())
+        strip.background = TacticalArt.slate(uiSkin, TacticalArt.PANEL, TacticalArt.EDGE, TacticalArt.AMBER, TacEdge.BOTTOM, 6)
+        strip.pad(0f, lh * 0.6f, 0f, lh * 0.6f)
+        val gap = lh * 0.5f
+        strip.add(telemetryCell("bolt", TacticalArt.AMBER, powerBar, lh * 8.5f)).padRight(gap)
+        strip.add(telemetryCell("battery", TacticalArt.EMERALD, batteryBar, lh * 4.2f)).padRight(gap)
+        strip.add(telemetryCell("gauge", TacticalArt.CYAN, oeeBar, lh * 5.4f)).padRight(gap)
+        strip.add(telemetryCell("flow", TacticalArt.AMBER, flowBar, lh * 5.8f))
+        strip.add().expandX().fillX()
+        strip.add(modeButton).height(btnH).padRight(gap * 0.6f)
+        strip.add(heatButton).height(btnH).width(btnH * 1.25f).padRight(gap * 0.6f)
+        strip.add(vsmButton).height(btnH).padRight(gap * 0.6f)
+        strip.add(menuButton).height(btnH)
+        addActor(strip)
+    }
+
+    private fun buildMenu() {
+        menuCatcher.touchable = Touchable.enabled
+        menuCatcher.addListener(object : InputListener() {
+            override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean {
+                setMenu(false)
+                return true
+            }
+        })
+        menuPanel.touchable = Touchable.enabled
+        menuPanel.addListener(inputBlocker())
+        menuPanel.background = TacticalArt.slate(uiSkin, TacticalArt.PANEL_SOLID, TacticalArt.EDGE, TacticalArt.AMBER, TacEdge.TOP, 8)
+        menuPanel.pad(lh * 0.7f, lh * 0.5f, lh * 0.4f, lh * 0.5f)
+        val itemW = lh * 9.5f
+        val gap = lh * 0.25f
+        for (item in listOf(saveItem, templateItem, sfxItem, bgmItem, resetItem)) {
+            item.left()
+            menuPanel.add(item).width(itemW).height(btnH * 1.1f).padBottom(gap).row()
+        }
+    }
+
+    private fun buildDock() {
+        dockPanel.touchable = Touchable.enabled
+        dockPanel.addListener(inputBlocker())
+        dockPanel.background = TacticalArt.slate(uiSkin, TacticalArt.PANEL, TacticalArt.EDGE, TacticalArt.CYAN, TacEdge.TOP, 8)
+        dockPanel.pad(lh * 0.6f, lh * 0.6f, lh * 0.4f, lh * 0.6f)
+        val gap = lh * 0.3f
+        for (cat in TacCategory.values()) {
+            categoryButtons[cat] = TacticalButton(uiSkin, null, cat.label, TacTone.NEUTRAL, iconSize) { setCategory(cat) }
+        }
+        selectionLabel.setEllipsis(true)
+        val header = Table()
+        for (cat in TacCategory.values()) {
+            header.add(categoryButtons.getValue(cat)).height(btnH).padRight(gap)
+        }
+        header.add(selectionLabel).expandX().fillX().minWidth(0f).padLeft(gap).padRight(gap)
+        header.add(rotateButton).height(btnH).padRight(gap)
+        header.add(cancelButton).height(btnH).padRight(gap)
+        header.add(chevronButton).height(btnH).width(btnH * 1.25f)
+        cardsScroll.setScrollingDisabled(false, true)
+        cardsScroll.setOverscroll(false, false)
+        cardsRow.left()
+        dockPanel.add(header).growX().row()
+        dockPanel.add(cardsScroll).growX().height(cardH).padTop(gap)
+    }
+
+    private fun buildCard(type: MachineType): CardView {
+        val tone = TacticalArt.categoryOf(type).tone
+        val root = Table()
+        root.touchable = Touchable.enabled
+        val normal = TacticalArt.slate(uiSkin, TacticalArt.CARD, TacticalArt.EDGE, null, TacEdge.NONE, 6)
+        val selected = TacticalArt.slate(uiSkin, Color.valueOf("1F2A38F8"), TacticalArt.AMBER, null, TacEdge.NONE, 6)
+        root.background = normal
+        root.pad(lh * 0.3f, lh * 0.2f, lh * 0.2f, lh * 0.2f)
+        val icon = Image(TacticalArt.icon(uiSkin, TacticalArt.iconFor(type)))
+        icon.setScaling(Scaling.fit)
+        icon.color = Color(TacticalArt.toneColor(tone))
+        val name = Label(TacticalArt.prettify(type.name), Label.LabelStyle(font, Color(TacticalArt.TEXT)))
+        name.setWrap(true)
+        name.setAlignment(Align.center)
+        val accent = Image(white)
+        accent.color = Color(TacticalArt.AMBER)
+        accent.color.a = 0f
+        root.add(icon).size(lh * 1.9f).row()
+        root.add(name).width(cardW - lh * 0.5f).padTop(2f).row()
+        root.add(accent).growX().height(3f).padTop(2f)
+        root.addListener(object : ClickListener() {
+            override fun clicked(event: InputEvent?, x: Float, y: Float) {
+                userSelect(if (selectedBuildType == type) null else type)
+            }
+        })
+        return CardView(root, accent, normal, selected)
+    }
+
+    private fun rebuildCards() {
+        cardsRow.clearChildren()
+        cardViews.clear()
+        val gap = lh * 0.3f
+        for (type in MachineType.values()) {
+            if (TacticalArt.categoryOf(type) != activeCategory) continue
+            val view = buildCard(type)
+            cardsRow.add(view.root).width(cardW).height(cardH).padRight(gap)
+            cardViews[type] = view
+        }
+        cardsScroll.setScrollX(0f)
+        for ((cat, button) in categoryButtons) {
+            button.setTone(if (cat == activeCategory) cat.tone else TacTone.NEUTRAL)
+        }
+        refreshCardStates()
+    }
+
+    private fun setCategory(cat: TacCategory) {
+        if (cat == activeCategory) return
+        activeCategory = cat
+        rebuildCards()
+        layoutDock()
+    }
+
+    private fun showGuide() {
+        val box = Table()
+        box.touchable = Touchable.enabled
+        box.addListener(inputBlocker())
+        box.background = TacticalArt.slate(uiSkin, TacticalArt.PANEL_SOLID, TacticalArt.EDGE, TacticalArt.AMBER, TacEdge.LEFT, 8)
+        box.pad(lh * 0.6f, lh * 0.9f, lh * 0.6f, lh * 0.7f)
+        val text = Label(
+            "Pilih kategori dan mesin di dock bawah, lalu ketuk grid untuk membangun. Ketuk mesin untuk membuka inspektur.",
+            Label.LabelStyle(font, Color(TacticalArt.TEXT))
+        )
+        text.setWrap(true)
+        box.add(text).width(min(lh * 22f, sw * 0.8f)).padBottom(lh * 0.4f).row()
+        box.add(TacticalButton(uiSkin, "check", "Mengerti", TacTone.AMBER, iconSize) { dismissGuide() }).height(btnH).right()
+        guide = box
+        guideTimer = 0f
+        addActor(box)
+    }
+
+    // ================================================================ interaction
+
+    private fun userSelect(type: MachineType?) {
+        selectedBuildType = type
+        if (type != null) {
+            dismissGuide()
+            if (inspector.isOpen) inspector.hide()
+        }
+        onBuildSelectionChanged?.invoke(type)
+    }
+
+    private fun rotateBuild() {
+        val all = Direction.values()
+        currentBuildDirection = all[(currentBuildDirection.ordinal + 1) % all.size]
+    }
+
+    private fun refreshBuildLabels() {
+        rotateButton.setText("Arah: " + TacticalArt.prettify(currentBuildDirection.name))
+    }
+
+    private fun refreshCardStates() {
+        for ((type, view) in cardViews) {
+            val selected = type == selectedBuildType
+            view.root.background = if (selected) view.selected else view.normal
+            view.accent.color.a = if (selected) 1f else 0f
+        }
+        val sel = selectedBuildType
+        if (sel != null) {
+            val name = TacticalArt.prettify(sel.name)
+            selectionLabel.setText("Bangun: $name")
+            selectionLabel.color = Color(TacticalArt.AMBER)
+            dockHandle.setText("Bangun: $name")
+        } else {
+            selectionLabel.setText("Pilih mesin untuk dibangun")
+            selectionLabel.color = Color(TacticalArt.MUTED)
+            dockHandle.setText("Bangun")
+        }
+        cancelButton.setDimmed(sel == null)
+        cancelButton.clickable = sel != null
+    }
+
+    private fun setDockOpen(open: Boolean) {
+        dockOpen = open
+        dockClosedByInspector = false
+    }
+
+    private fun setMenu(open: Boolean) {
+        menuOpen = open
+        menuPanel.isVisible = open
+        menuCatcher.isVisible = open
+        menuButton.setTone(if (open) TacTone.AMBER else TacTone.NEUTRAL)
+        if (open) {
+            syncToggles()
+            layoutMenu()
+        }
+    }
+
+    private fun cycleMode() {
+        val modes = GameMode.values()
+        val next = modes[(V3RuntimeState.gameMode.ordinal + 1) % modes.size]
+        V3RuntimeState.gameMode = next
+        showToast("Mode ${next.label} aktif")
+        onModeChanged(next)
+        refreshAll()
+    }
+
+    private fun toggleHeatmap() {
+        if (V3RuntimeState.gameMode == GameMode.EASY) {
+            showToast("Heatmap tersedia di mode Medium dan Hardcore")
+            return
+        }
+        val enabled = !V3RuntimeState.heatmapEnabled
+        V3RuntimeState.heatmapEnabled = enabled
+        onToggleHeatmap(enabled)
+        syncToggles()
+    }
+
+    private fun openAnalytics() {
+        if (V3RuntimeState.gameMode == GameMode.EASY) {
+            showToast("Grafik VSM tersedia di mode Medium dan Hardcore")
+            return
+        }
+        onOpenAnalytics()
+    }
+
+    private fun toggleSfx() {
+        V3RuntimeState.audioSfxEnabled = !V3RuntimeState.audioSfxEnabled
+        syncToggles()
+    }
+
+    private fun toggleBgm() {
+        V3RuntimeState.audioBgmEnabled = !V3RuntimeState.audioBgmEnabled
+        syncToggles()
+    }
+
+    // ================================================================ inspector
+
+    private fun openInspector(coord: GridCoord) {
+        if (dockOpen) {
+            dockOpen = false
+            dockClosedByInspector = true
+        }
+        if (selectedBuildType != null) {
+            selectedBuildType = null
+            onBuildSelectionChanged?.invoke(null)
+        }
+        inspector.topMargin = sh - stripBottomY + lh * 0.3f
+        inspector.sideMargin = sideInset
+        inspector.bottomMargin = bottomInset
+        inspector.show(
+            { inspectorProvider?.invoke(coord) ?: fallbackSnapshot(coord) },
+            { onSwitchRecipe(coord) }
+        )
+    }
+
+    private fun handleInspectorClosed() {
+        selectedCoord = null
+        if (dockClosedByInspector) {
+            dockOpen = true
+            dockClosedByInspector = false
+        }
+        onInspectorClosed()
+    }
+
+    private fun fallbackSnapshot(coord: GridCoord): InspectorSnapshot {
+        val andon = V3RuntimeState.andonByCoord[coord]
+        val status = when (andon) {
+            AndonState.NO_POWER_GRAY -> InspectorStatus.NO_POWER_GRAY
+            AndonState.WARNING_YELLOW -> InspectorStatus.STARVED_YELLOW
+            AndonState.BROKEN_RED -> InspectorStatus.BOTTLENECK_RED
+            else -> InspectorStatus.BALANCED_GREEN
+        }
+        return InspectorSnapshot(
+            machineName = "Mesin",
+            coord = coord,
+            status = status,
+            standardCycleSeconds = null,
+            actualCycleSeconds = null,
+            motionTransferSeconds = null,
+            utilizationPercent = null,
+            oeePercent = null,
+            diagnosis = if (andon == AndonState.BROKEN_RED) "Mesin rusak: lakukan perbaikan manual agar produksi berjalan lagi." else null
+        )
+    }
+
+    // ================================================================ refresh
+
+    private fun refreshAll() {
+        refreshTelemetry()
+        syncToggles()
+        layoutAll()
+    }
+
+    private fun hudFmt(v: Float): String =
+        if (abs(v) >= 100f) v.roundToInt().toString() else String.format(Locale.US, "%.1f", v)
+
+    private fun percentOf(found: Pair<Float, String>?): Float? {
+        if (found == null) return null
+        val v = found.first
+        val key = found.second.lowercase()
+        return if (key.contains("percent") || key.contains("pct")) v else if (v in 0f..1.0001f) v * 100f else v
+    }
+
+    private fun levelColor(percent: Float, good: Float, warn: Float): Color =
+        if (percent >= good) TacticalArt.EMERALD else if (percent >= warn) TacticalArt.AMBER else TacticalArt.RED
+
+    private fun refreshTelemetry() {
+        val status: Any? = try { statusProvider() } catch (e: Throwable) { null }
+        val map = LinkedHashMap<String, Float>()
+        TacStatusReader.collect(status, "", 0, map)
+
+        val gen = TacStatusReader.find(map, GEN_ANY, GEN_NONE)?.first
+        val used = TacStatusReader.find(map, USED_ANY, USED_NONE)?.first
+        powerBar.text = when {
+            gen != null && used != null -> "${hudFmt(gen)}/${hudFmt(used)} kW"
+            gen != null -> "${hudFmt(gen)} kW"
+            used != null -> "-/${hudFmt(used)} kW"
+            else -> "-- kW"
+        }
+        if (gen != null && used != null) {
+            val ratio = if (gen > 0f) used / gen else 1f
+            powerBar.fraction = ratio
+            powerBar.fillColor.set(if (ratio <= 0.85f) TacticalArt.EMERALD else if (ratio <= 1f) TacticalArt.AMBER else TacticalArt.RED)
+        } else {
+            powerBar.fraction = -1f
+        }
+
+        val bat = TacStatusReader.find(map, BATT_ANY, BATT_NONE)
+        val batCap = TacStatusReader.find(map, BATT_CAP_ANY, NO_TOKENS)
+        var batPct = percentOf(bat)
+        if (bat != null && batCap != null && !bat.second.lowercase().contains("percent") &&
+            batCap.first > 1f && bat.first > 1.0001f
+        ) {
+            batPct = bat.first / batCap.first * 100f
+        }
+        if (batPct != null) {
+            batteryBar.text = "${batPct.roundToInt()}%"
+            batteryBar.fraction = batPct / 100f
+            batteryBar.fillColor.set(levelColor(batPct, 50f, 20f))
+        } else {
+            batteryBar.text = "--%"
+            batteryBar.fraction = -1f
+        }
+
+        val oee = percentOf(TacStatusReader.find(map, OEE_ANY, OEE_NONE))
+        if (oee != null) {
+            oeeBar.text = "OEE ${oee.roundToInt()}%"
+            oeeBar.fraction = oee / 100f
+            oeeBar.fillColor.set(levelColor(oee, 85f, 60f))
+        } else {
+            oeeBar.text = "OEE --%"
+            oeeBar.fraction = -1f
+        }
+
+        val tp = TacStatusReader.find(map, TP_ANY, NO_TOKENS)?.first
+        flowBar.text = if (tp != null) "${hudFmt(tp)}/min" else "--/min"
+        flowBar.fraction = -1f
+    }
+
+    private fun syncToggles() {
+        val mode = V3RuntimeState.gameMode
+        val advanced = mode != GameMode.EASY
+        if (!advanced && V3RuntimeState.heatmapEnabled) {
+            V3RuntimeState.heatmapEnabled = false
+            onToggleHeatmap(false)
+        }
+        when (mode) {
+            GameMode.EASY -> { modeButton.setText("Easy"); modeButton.setTone(TacTone.EMERALD) }
+            GameMode.MEDIUM -> { modeButton.setText("Med"); modeButton.setTone(TacTone.AMBER) }
+            GameMode.HARDCORE -> { modeButton.setText("Hardcore"); modeButton.setTone(TacTone.RED) }
+        }
+        heatButton.setTone(if (V3RuntimeState.heatmapEnabled) TacTone.CYAN else TacTone.NEUTRAL)
+        heatButton.setDimmed(!advanced)
+        vsmButton.setDimmed(!advanced)
+        val sfx = V3RuntimeState.audioSfxEnabled
+        val bgm = V3RuntimeState.audioBgmEnabled
+        sfxItem.setText(if (sfx) "SFX: ON" else "SFX: OFF")
+        sfxItem.setTone(if (sfx) TacTone.EMERALD else TacTone.NEUTRAL)
+        bgmItem.setText(if (bgm) "BGM: ON" else "BGM: OFF")
+        bgmItem.setTone(if (bgm) TacTone.EMERALD else TacTone.NEUTRAL)
+    }
+
+    // ================================================================ layout
+
+    private fun layoutAll() {
+        layoutStrip()
+        layoutMenu()
+        layoutDock()
+        positionGuide()
+        inspector.topMargin = sh - stripBottomY + lh * 0.3f
+        inspector.sideMargin = sideInset
+        inspector.bottomMargin = bottomInset
+        inspector.reflow()
+    }
+
+    private fun layoutStrip() {
+        val w = sw
+        val h = stripH
+        strip.invalidateHierarchy()
+        val contentW = max(w, strip.prefWidth)
+        strip.setSize(contentW, h)
+        strip.validate()
+        val scale = min(1f, w / contentW)
+        strip.setScale(scale)
+        stripBottomY = sh - topInset - h * scale
+        strip.setPosition(0f, stripBottomY)
+    }
+
+    private fun layoutMenu() {
+        menuCatcher.setBounds(0f, 0f, sw, sh)
+        menuPanel.pack()
+        menuPanel.setPosition(sw - sideInset - menuPanel.width, stripBottomY - menuPanel.height - lh * 0.2f)
+    }
+
+    private fun layoutDock() {
+        val dockW = min(sw - sideInset * 2f, lh * 46f)
+        dockPanel.setWidth(dockW)
+        val ph = dockPanel.prefHeight
+        dockPanel.setSize(dockW, ph)
+        dockPanel.validate()
+        dockHandle.pack()
+        positionDock()
+    }
+
+    private fun positionDock() {
+        val shownY = bottomInset
+        val hiddenY = -(dockPanel.height + bottomInset + 8f)
+        dockPanel.setPosition((sw - dockPanel.width) / 2f, hiddenY + (shownY - hiddenY) * dockAmount)
+        dockPanel.isVisible = dockAmount > 0.01f
+        dockHandle.setPosition((sw - dockHandle.width) / 2f, bottomInset)
+        dockHandle.isVisible = !dockOpen && dockAmount < 0.5f && !inspector.isOpen
+    }
+
+    private fun positionGuide() {
+        val box = guide ?: return
+        box.pack()
+        val baseY = max(dockPanel.y + dockPanel.height, bottomInset + btnH)
+        box.setPosition((sw - box.width) / 2f, baseY + lh * 0.5f)
+    }
+
+    // ================================================================ modals
+
+    private fun scrimDrawable(): Drawable = white.tint(Color(0.02f, 0.04f, 0.08f, 0.62f))
+
+    private fun openModal(kind: HudModal) {
+        closeModal()
+        if (kind == HudModal.NONE) return
+        val layer = Table()
+        layer.background = scrimDrawable()
+        layer.touchable = Touchable.enabled
+        layer.addListener(inputBlocker())
+        layer.setBounds(0f, 0f, hostStage.width, hostStage.height)
+        val dialogWidth = min(hostStage.width * 0.94f, lh * 26f)
+        val dialog = if (kind == HudModal.RESET) buildResetDialog(dialogWidth) else buildTemplateDialog(dialogWidth)
+        layer.add(dialog).width(dialogWidth)
+        layer.color.a = 0f
+        layer.addAction(Actions.fadeIn(0.15f))
+        hostStage.addActor(layer)
+        modalLayer = layer
+        modalKind = kind
+    }
+
+    private fun closeModal() {
+        modalLayer?.remove()
+        modalLayer = null
+        modalKind = HudModal.NONE
+    }
+
+    private fun buildResetDialog(dialogWidth: Float): Table {
+        val pad = lh * 0.8f
+        val inner = dialogWidth - pad * 2f
+        val dialog = Table()
+        dialog.background = TacticalArt.slate(uiSkin, TacticalArt.PANEL_SOLID, TacticalArt.EDGE, TacticalArt.RED, TacEdge.TOP, 10)
+        dialog.pad(pad + 6f, pad, pad, pad)
+        val title = Label("KONFIRMASI RESET", Label.LabelStyle(bodyFont, Color(TacticalArt.RED)))
+        title.setAlignment(Align.center)
+        val message = Label(
+            "Reset pabrik ke 0? Seluruh bangunan akan dihapus permanen.",
+            Label.LabelStyle(font, Color(TacticalArt.TEXT))
+        )
+        message.setWrap(true)
+        message.setAlignment(Align.center)
+        val confirm = TacticalButton(uiSkin, "trash", "Ya, Kosongkan Semua", TacTone.RED, iconSize) {
+            closeModal()
+            updateSelectedTile(null, false)
+            showToast("Pabrik dikosongkan")
+            onResetConfirmed()
+        }
+        val cancel = TacticalButton(uiSkin, "close", "Batal", TacTone.NEUTRAL, iconSize) { closeModal() }
+        dialog.add(title).width(inner).padBottom(lh * 0.5f).row()
+        dialog.add(message).width(inner).padBottom(lh).row()
+        dialog.add(confirm).width(inner).height(lh * 2.4f).padBottom(lh * 0.5f).row()
+        dialog.add(cancel).width(inner).height(lh * 2.4f)
+        return dialog
+    }
+
+    private fun buildTemplateDialog(dialogWidth: Float): Table {
+        val pad = lh * 0.6f
+        val cardPad = lh * 0.5f
+        val inner = dialogWidth - pad * 2f
+        val textWidth = inner - cardPad * 2f
+        val dialog = Table()
+        dialog.background = TacticalArt.slate(uiSkin, TacticalArt.PANEL_SOLID, TacticalArt.EDGE, TacticalArt.CYAN, TacEdge.TOP, 10)
+        dialog.pad(pad + 6f, pad, pad, pad)
+
+        val header = Table()
+        header.add(Label("TEMPLATE PABRIK", Label.LabelStyle(bodyFont, Color(TacticalArt.TEXT)))).expandX().left()
+        header.add(TacticalButton(uiSkin, "close", "Tutup", TacTone.NEUTRAL, iconSize) { closeModal() }).height(lh * 2f).right()
+        dialog.add(header).width(inner).padBottom(pad).row()
+
+        val list = Table()
+        for (template in FactoryTemplateId.values()) {
+            val card = Table()
+            card.background = TacticalArt.slate(uiSkin, TacticalArt.CARD, TacticalArt.EDGE, null, TacEdge.NONE, 6)
+            card.pad(cardPad)
+            val title = Label(template.title, Label.LabelStyle(font, Color(TacticalArt.TEXT)))
+            title.setWrap(true)
+            val category = Label(template.category, Label.LabelStyle(font, Color(TacticalArt.EMERALD)))
+            val description = Label(template.description, Label.LabelStyle(font, Color(TacticalArt.MUTED)))
+            description.setWrap(true)
+            val actions = Table()
+            val append = TacticalButton(uiSkin, null, "Tambah ke Grid", TacTone.EMERALD, iconSize) { chooseTemplate(template, false) }
+            val replace = TacticalButton(uiSkin, null, "Ganti & Muat", TacTone.RED, iconSize) { chooseTemplate(template, true) }
+            actions.add(append).expandX().fillX().uniformX().height(lh * 2f).padRight(lh * 0.3f)
+            actions.add(replace).expandX().fillX().uniformX().height(lh * 2f)
+            card.add(title).width(textWidth).left().row()
+            card.add(category).left().row()
+            card.add(description).width(textWidth).left().padBottom(lh * 0.4f).row()
+            card.add(actions).width(textWidth)
+            list.add(card).width(inner).padBottom(lh * 0.4f).row()
+        }
+        val scroll = ScrollPane(list, ScrollPane.ScrollPaneStyle())
+        scroll.setScrollingDisabled(true, false)
+        scroll.setOverscroll(false, false)
+        dialog.add(scroll).width(inner).maxHeight(hostStage.height * 0.68f)
+        return dialog
+    }
+
+    private fun chooseTemplate(template: FactoryTemplateId, clearFirst: Boolean) {
+        closeModal()
+        if (clearFirst) updateSelectedTile(null, false)
+        showToast("Memuat ${template.title}...")
+        onTemplateSelected(template, clearFirst)
+    }
+}

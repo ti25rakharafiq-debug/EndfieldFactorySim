@@ -1,0 +1,609 @@
+=== V4PbrWorldRenderer.kt (1-150) ===
+1: package com.factorysim.endfield.render
+2: 
+3: import com.badlogic.gdx.Gdx
+4: import com.badlogic.gdx.graphics.Camera
+5: import com.badlogic.gdx.graphics.Color
+6: import com.badlogic.gdx.graphics.Cubemap
+7: import com.badlogic.gdx.graphics.GL20
+8: import com.badlogic.gdx.graphics.Pixmap
+9: import com.badlogic.gdx.graphics.Texture
+10: import com.badlogic.gdx.graphics.VertexAttributes.Usage
+11: import com.badlogic.gdx.graphics.g2d.TextureRegion
+12: import com.badlogic.gdx.graphics.g3d.Environment
+13: import com.badlogic.gdx.graphics.g3d.Material
+14: import com.badlogic.gdx.graphics.g3d.Model
+15: import com.badlogic.gdx.graphics.g3d.ModelBatch
+16: import com.badlogic.gdx.graphics.g3d.ModelInstance
+17: import com.badlogic.gdx.graphics.g3d.attributes.BlendingAttribute
+18: import com.badlogic.gdx.graphics.g3d.attributes.ColorAttribute
+19: import com.badlogic.gdx.graphics.g3d.attributes.DepthTestAttribute
+20: import com.badlogic.gdx.graphics.g3d.attributes.TextureAttribute
+21: import com.badlogic.gdx.graphics.g3d.decals.CameraGroupStrategy
+22: import com.badlogic.gdx.graphics.g3d.decals.Decal
+23: import com.badlogic.gdx.graphics.g3d.decals.DecalBatch
+24: import com.badlogic.gdx.graphics.g3d.environment.DirectionalLight
+25: import com.badlogic.gdx.graphics.g3d.utils.ModelBuilder
+26: import com.badlogic.gdx.graphics.glutils.ShapeRenderer
+27: import com.badlogic.gdx.math.MathUtils
+28: import com.badlogic.gdx.math.Vector3
+29: import com.badlogic.gdx.utils.Disposable
+30: import com.factorysim.endfield.core.AndonState
+31: import com.factorysim.endfield.core.BottleneckStatus
+32: import com.factorysim.endfield.core.Direction
+33: import com.factorysim.endfield.core.MachineCategory
+34: import com.factorysim.endfield.core.MachineType
+35: import com.factorysim.endfield.core.MaterialId
+36: import com.factorysim.endfield.core.UiThemeState
+37: import com.factorysim.endfield.core.V3RuntimeState
+38: import com.factorysim.endfield.core.V4AssetManager
+39: import com.factorysim.endfield.core.WorkerType
+40: import com.factorysim.endfield.core.andonAt
+41: import com.factorysim.endfield.core.workerAt
+42: import com.factorysim.endfield.logistics.LogisticsNode
+43: import com.factorysim.endfield.machines.MachineEntity
+44: import com.factorysim.endfield.world.GridCoord
+45: import net.mgsx.gltf.scene3d.attributes.PBRColorAttribute
+46: import net.mgsx.gltf.scene3d.attributes.PBRCubemapAttribute
+47: import net.mgsx.gltf.scene3d.attributes.PBRFloatAttribute
+48: import net.mgsx.gltf.scene3d.attributes.PBRTextureAttribute
+49: import net.mgsx.gltf.scene3d.lights.DirectionalShadowLight
+50: import net.mgsx.gltf.scene3d.scene.Scene
+51: import net.mgsx.gltf.scene3d.scene.SceneManager
+52: import net.mgsx.gltf.scene3d.shaders.PBRDepthShaderProvider
+53: import net.mgsx.gltf.scene3d.shaders.PBRShaderProvider
+54: import net.mgsx.gltf.scene3d.utils.IBLBuilder
+55: import java.util.EnumSet
+56: import kotlin.math.min
+57: import kotlin.math.sqrt
+58: 
+59: /**
+60:  * V4 renderer: true PBR (gdx-gltf) with image based lighting, a real-time directional shadow map,
+61:  * a normal-mapped 2K concrete floor, ground-mounted Andon beacons, 3D workers and CPU particles.
+62:  *
+63:  * Any machine / prop whose .glb is missing in [V4AssetManager] falls back to [ProceduralModelFactory]
+64:  * geometry (converted to PBR materials on the fly), so the game always renders.
+65:  */
+66: class V4PbrWorldRenderer(
+67:     private val cameraController: IsometricCameraController,
+68:     private val assets: V4AssetManager
+69: ) : Disposable {
+70: 
+71:     companion object {
+72:         private const val ITEM_Y = 0.27f
+73:         private const val TUNNEL_RANGE = 4
+74:         private const val DEFAULT_GRID = 32
+75:         private const val MAX_BONES = 24
+76:         private const val SHADOW_MAP = 2048
+77:         private const val FLOOR_TILE_SIZE = 4f
+78: 
+79:         private const val GROUND_Y = 0.01f
+80:         private const val BEACON_DX = 0.36f
+81:         private const val BEACON_DZ = 0.36f
+82:         private const val WORKER_DX = -0.34f
+83:         private const val WORKER_DZ = 0.32f
+84:         /** Worker model faces +Z; this yaw turns it toward the machine centre from its corner. */
+85:         private val WORKER_FACE_YAW = MathUtils.atan2(-WORKER_DX, -WORKER_DZ) * MathUtils.radiansToDegrees
+86: 
+87:         private const val TEX_ALBEDO = "textures/floor_albedo.png"
+88:         private const val TEX_NORMAL = "textures/floor_normal.png"
+89:         private const val TEX_ROUGH = "textures/floor_roughness.png"
+90:         private const val PROP_ANDON = "andon_ground"
+91:         private const val PROP_HUMAN = "worker_human"
+92:         private const val PROP_ROBOT = "worker_robot"
+93: 
+94:         private const val MAX_PARTICLES = 520
+95: 
+96:         /** Only these get a ground Andon beacon + a worker. Utility / Storage / Belts never do. */
+97:         private val PRODUCTION_TYPES: Set<MachineType> = EnumSet.of(
+98:             MachineType.CRUSHER, MachineType.SMELTER, MachineType.MOLDING_MACHINE,
+99:             MachineType.CHEMICAL_MIXER, MachineType.ASSEMBLER, MachineType.PACKAGER,
+100:             MachineType.QC_STATION, MachineType.INCINERATOR
+101:         )
+102:     }
+103: 
+104:     // ------------------------------------------------------------------ public state (frozen contract)
+105: 
+106:     val modelFactory: ProceduralModelFactory = ProceduralModelFactory()
+107: 
+108:     var selectedTile: GridCoord? = null
+109:     var ghost: GhostPreview? = null
+110:     var dragGhostPath: List<Pair<GridCoord, Direction>> = emptyList()
+111:     var powerCoverageTiles: Collection<GridCoord> = emptyList()
+112: 
+113:     // ------------------------------------------------------------------ PBR pipeline
+114: 
+115:     private val realistic = V3RealisticModels(modelFactory)
+116:     private val sceneManager = SceneManager(
+117:         PBRShaderProvider.createDefault(MAX_BONES),
+118:         PBRDepthShaderProvider.createDefault(MAX_BONES)
+119:     )
+120:     private val sun = DirectionalShadowLight(SHADOW_MAP, SHADOW_MAP, 40f, 40f, 0.1f, 90f)
+121:     private var brdfLut: Texture? = null
+122:     private var diffuseCubemap: Cubemap? = null
+123:     private var specularCubemap: Cubemap? = null
+124:     private var initialised = false
+125:     private var lastDark: Boolean? = null
+126: 
+127:     // plain (non-PBR) pass for belt items and translucent ghosts
+128:     private val plainBatch = ModelBatch()
+129:     private val plainAmbient = ColorAttribute(ColorAttribute.AmbientLight, 0.55f, 0.52f, 0.48f, 1f)
+130:     private val plainSun = DirectionalLight().set(0.62f, 0.56f, 0.46f, -0.55f, -1f, -0.35f)
+131:     private val plainFill = DirectionalLight().set(0.18f, 0.22f, 0.3f, 0.6f, -0.35f, 0.7f)
+132:     private val plainEnv = Environment().apply {
+133:         set(plainAmbient)
+134:         add(plainSun)
+135:         add(plainFill)
+136:     }
+137:     private val shapeRenderer = ShapeRenderer()
+138: 
+139:     private var time = 0f
+140:     private var frame = 0
+141: 
+142:     // floor
+143:     private var floorScene: Scene? = null
+144:     private var floorOwnModel: Model? = null
+145:     private var floorWidth = 0
+146:     private var floorDepth = 0
+147:     private var floorWasPbr = false
+148: 
+149:     // dynamic visuals
+150:     private class MachineVisual(val scene: Scene, val procedural: Boolean) {
+
+=== V4PbrWorldRenderer.kt (670-740) ===
+670:         }
+671: 
+672:     private fun renderTranslucent(type: MachineType, valid: Boolean, coord: GridCoord, facing: Direction) {
+673:         val instance = ghostInstance(type, valid)
+674:         val opacity = 0.48f + 0.14f * MathUtils.sin(time * 5f)
+675:         for (material in instance.materials) {
+676:             (material.get(BlendingAttribute.Type) as? BlendingAttribute)?.opacity = opacity
+677:         }
+678:         modelFactory.animate(instance, time)
+679:         place(instance, coord.x + 0.5f, coord.z + 0.5f, facing)
+680:         plainBatch.render(instance, plainEnv)
+681:     }
+682: 
+683:     private fun renderGhost() {
+684:         val preview = ghost ?: return
+685:         renderTranslucent(preview.type, preview.valid, preview.coord, preview.facing)
+686:     }
+687: 
+688:     private fun renderDragPath() {
+689:         val type = if (ghost?.type == MachineType.FAST_CONVEYOR) MachineType.FAST_CONVEYOR else MachineType.CONVEYOR
+690:         for ((coord, facing) in dragGhostPath) {
+691:             renderTranslucent(type, isFree(coord), coord, facing)
+692:         }
+693:     }
+694: 
+695:     private fun isFree(coord: GridCoord): Boolean = cameraController.grid?.canPlace(coord) ?: true
+696: 
+697:     // ------------------------------------------------------------------ particles (smoke / sparks / heat shimmer)
+698: 
+699:     private fun due(acc: FloatArray, i: Int, rate: Float, delta: Float): Int {
+700:         acc[i] += rate * delta
+701:         val n = acc[i].toInt()
+702:         acc[i] -= n
+703:         return n.coerceAtMost(3)
+704:     }
+705: 
+706:     private fun emitParticles(v: MachineVisual, machine: MachineEntity, x: Float, z: Float, delta: Float) {
+707:         if (fx.count() >= MAX_PARTICLES) return
+708:         val h = modelFactory.getMachineHeight(machine.type)
+709:         val acc = v.fxAcc
+710:         when (machine.type) {
+711:             MachineType.SMELTER -> {
+712:                 repeat(due(acc, 0, 5f, delta)) { fx.smoke(x, h, z, 0.30f, 0.30f, 0.32f, 0.38f) }
+713:                 repeat(due(acc, 1, 4f, delta)) { fx.shimmer(x, h, z) }
+714:                 repeat(due(acc, 2, 3f, delta)) { fx.spark(x, h * 0.7f, z, 1.0f, 0.62f, 0.15f) }
+715:             }
+716:             MachineType.INCINERATOR -> {
+717:                 repeat(due(acc, 0, 6f, delta)) { fx.smoke(x, h, z, 0.12f, 0.12f, 0.13f, 0.5f) }
+718:                 repeat(due(acc, 1, 6f, delta)) { fx.shimmer(x, h, z) }
+719:                 repeat(due(acc, 2, 4f, delta)) { fx.spark(x, h, z, 1.0f, 0.38f, 0.08f) }
+720:             }
+721:             MachineType.CRUSHER -> {
+722:                 repeat(due(acc, 0, 3f, delta)) { fx.smoke(x, h * 0.35f, z, 0.55f, 0.48f, 0.38f, 0.28f) }
+723:                 repeat(due(acc, 2, 4f, delta)) { fx.spark(x, h * 0.5f, z, 1.0f, 0.8f, 0.4f) }
+724:             }
+725:             MachineType.POWER_GENERATOR ->
+726:                 repeat(due(acc, 0, 3f, delta)) { fx.smoke(x, h, z, 0.5f, 0.5f, 0.52f, 0.22f) }
+727:             MachineType.MOLDING_MACHINE ->
+728:                 repeat(due(acc, 1, 3f, delta)) { fx.shimmer(x, h * 0.9f, z) }
+729:             MachineType.CHEMICAL_MIXER ->
+730:                 repeat(due(acc, 0, 2f, delta)) { fx.smoke(x, h, z, 0.78f, 0.9f, 0.82f, 0.2f) }
+731:             MachineType.ASSEMBLER ->
+732:                 repeat(due(acc, 2, 2f, delta)) { fx.spark(x, h * 0.6f, z, 0.7f, 0.85f, 1.0f) }
+733:             else -> {}
+734:         }
+735:     }
+736: 
+737:     private inner class Fx {
+738:         private inner class Particle(val decal: Decal) {
+739:             var x = 0f; var y = 0f; var z = 0f
+740:             var vx = 0f; var vy = 0f; var vz = 0f
+
+=== MachineInspectorPanel.kt (FULL) ===
+1: package com.factorysim.endfield.ui
+2: 
+3: import com.badlogic.gdx.graphics.Color
+4: import com.badlogic.gdx.graphics.g2d.BitmapFont
+5: import com.badlogic.gdx.math.Interpolation
+6: import com.badlogic.gdx.scenes.scene2d.InputEvent
+7: import com.badlogic.gdx.scenes.scene2d.InputListener
+8: import com.badlogic.gdx.scenes.scene2d.Touchable
+9: import com.badlogic.gdx.scenes.scene2d.actions.Actions
+10: import com.badlogic.gdx.scenes.scene2d.ui.Image
+11: import com.badlogic.gdx.scenes.scene2d.ui.Label
+12: import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
+13: import com.badlogic.gdx.scenes.scene2d.ui.Skin
+14: import com.badlogic.gdx.scenes.scene2d.ui.Table
+15: import com.badlogic.gdx.utils.Align
+16: import com.factorysim.endfield.core.AndonState
+17: import com.factorysim.endfield.core.GameMode
+18: import com.factorysim.endfield.core.V3RuntimeState
+19: import com.factorysim.endfield.core.WorkerAssignment
+20: import com.factorysim.endfield.core.WorkerType
+21: import com.factorysim.endfield.world.GridCoord
+22: import java.util.Locale
+23: import kotlin.math.abs
+24: import kotlin.math.ceil
+25: import kotlin.math.ln
+26: import kotlin.math.max
+27: import kotlin.math.min
+28: import kotlin.math.roundToInt
+29: import kotlin.math.sqrt
+30: 
+31: enum class InspectorStatus(val styleName: String, val label: String) {
+32:     BALANCED_GREEN("badge-green", "Seimbang"),
+33:     STARVED_YELLOW("badge-yellow", "Kekurangan Bahan"),
+34:     BOTTLENECK_RED("badge-red", "Bottleneck"),
+35:     NO_POWER_GRAY("badge-gray", "Tanpa Daya")
+36: }
+37: 
+38: enum class InspectorSwitch(val caption: String) {
+39:     NONE(""),
+40:     RECIPE("Ganti Resep"),
+41:     RAW_MATERIAL("Ganti Bahan")
+42: }
+43: 
+44: data class InspectorSnapshot(
+45:     val machineName: String,
+46:     val coord: GridCoord,
+47:     val status: InspectorStatus,
+48:     val standardCycleSeconds: Float?,
+49:     val actualCycleSeconds: Float?,
+50:     val motionTransferSeconds: Float?,
+51:     val utilizationPercent: Float?,
+52:     val oeePercent: Float?,
+53:     val switchAction: InspectorSwitch = InspectorSwitch.NONE,
+54:     val diagnosis: String? = null,
+55:     val wasteStored: Float? = null,
+56:     val defectPercent: Float? = null,
+57:     val hasWorker: Boolean? = null
+58: )
+59: 
+60: /**
+61:  * Unified tactical inspector: IE metrics, worker switcher + stamina/uptime, manual repair,
+62:  * recipe switch, rotate and delete in one dark-slate drawer (right drawer in landscape, bottom sheet in portrait).
+63:  */
+64: class MachineInspectorPanel(
+65:     private val uiSkin: Skin,
+66:     private val onClose: () -> Unit = {}
+67: ) : Table() {
+68: 
+69:     var isOpen: Boolean = false
+70:         private set
+71: 
+72:     var topMargin: Float = 0f
+73:     var sideMargin: Float = 8f
+74:     var bottomMargin: Float = 8f
+75: 
+76:     var onToggleWorker: (GridCoord) -> Unit = {}
+77:     var onRepair: (GridCoord) -> Unit = {}
+78:     var onRotate: (GridCoord) -> Unit = {}
+79:     var onDelete: (GridCoord) -> Unit = {}
+80: 
+81:     private val font: BitmapFont = TacticalArt.fontSmall(uiSkin)
+82:     private val titleFont: BitmapFont = TacticalArt.fontBody(uiSkin)
+83:     private val lh: Float get() = font.lineHeight
+84:     private val btnH: Float get() = max(40f, lh * 1.9f)
+85:     private val meterH: Float get() = max(24f, lh * 1.3f)
+86:     private val iconSize: Float get() = max(18f, lh * 1.0f)
+87:     private val white = TacticalArt.whiteRegion(uiSkin)
+88: 
+89:     private var provider: (() -> InspectorSnapshot?)? = null
+90:     private var switchHandler: () -> Unit = {}
+91:     private var currentCoord: GridCoord? = null
+92:     private var shownSwitch: InspectorSwitch? = null
+93:     private var shownStatus: InspectorStatus? = null
+94:     private var shownHasWorker: Boolean? = null
+95:     private var shownContentWidth = 0f
+96:     private var contentWidth = 300f
+97:     private var landscape = true
+98:     private var targetX = 0f
+99:     private var targetY = 0f
+100:     private var refreshTimer = 0f
+101:     private var deleteArmed = false
+102:     private var deleteTimer = 0f
+103: 
+104:     private val badgeStyles = HashMap<InspectorStatus, Label.LabelStyle>()
+105: 
+106:     private val titleLabel = Label("", Label.LabelStyle(titleFont, Color(TacticalArt.TEXT)))
+107:     private val coordLabel = Label("", Label.LabelStyle(font, Color(TacticalArt.MUTED)))
+108:     private val badgeLabel = Label("", Label.LabelStyle(font, Color(TacticalArt.GRAY)))
+109:     private val standardValue = valueLabel()
+110:     private val actualValue = valueLabel()
+111:     private val motionValue = valueLabel()
+112:     private val wasteValue = valueLabel()
+113:     private val defectValue = valueLabel()
+114:     private val utilMeter = TacticalMeter(uiSkin, font)
+115:     private val oeeMeter = TacticalMeter(uiSkin, font)
+116:     private val workerMeter = TacticalMeter(uiSkin, font)
+117:     private val workerState = Label("", Label.LabelStyle(font, Color(TacticalArt.EMERALD)))
+118:     private val diagnosisLabel = Label("", Label.LabelStyle(font, Color(TacticalArt.TEXT)))
+119: 
+120:     private val closeButton = TacticalButton(uiSkin, "close", null, TacTone.NEUTRAL, iconSize) { hide() }
+121:     private val humanButton = TacticalButton(uiSkin, "user", "Operator Manusia", TacTone.NEUTRAL, iconSize) { switchWorker(true) }
+122:     private val robotButton = TacticalButton(uiSkin, "robot", "Lengan Robotik", TacTone.NEUTRAL, iconSize) { switchWorker(false) }
+123:     private val repairButton = TacticalButton(uiSkin, "wrench", "Perbaiki Manual", TacTone.NEUTRAL, iconSize) { repairNow() }
+124:     private val recipeButton = TacticalButton(uiSkin, "gear", "Ganti Resep", TacTone.CYAN, iconSize) {
+125:         switchHandler()
+126:         refresh()
+127:     }
+128:     private val rotateButton = TacticalButton(uiSkin, "rotate", "Putar", TacTone.AMBER, iconSize) {
+129:         currentCoord?.let { onRotate(it) }
+130:         refresh()
+131:     }
+132:     private val deleteButton = TacticalButton(uiSkin, "trash", "Hapus", TacTone.RED, iconSize) { deletePressed() }
+133: 
+134:     private val body = Table()
+135:     private val footer = Table()
+136:     private val scroll = ScrollPane(body, ScrollPane.ScrollPaneStyle())
+137: 
+138:     init {
+139:         touchable = Touchable.enabled
+140:         isVisible = false
+141:         addListener(object : InputListener() {
+142:             override fun touchDown(event: InputEvent?, x: Float, y: Float, pointer: Int, button: Int): Boolean = true
+143:             override fun scrolled(event: InputEvent?, x: Float, y: Float, amountX: Float, amountY: Float): Boolean = true
+144:         })
+145:         titleLabel.setEllipsis(true)
+146:         coordLabel.setEllipsis(true)
+147:         badgeLabel.setAlignment(Align.center)
+148:         badgeLabel.style = badgeStyle(InspectorStatus.NO_POWER_GRAY)
+149:         diagnosisLabel.setWrap(true)
+150:         diagnosisLabel.setAlignment(Align.topLeft)
+151:         workerState.setWrap(true)
+152:         scroll.setScrollingDisabled(true, false)
+153:         scroll.setOverscroll(false, false)
+154: 
+155:         val gap = lh * 0.4f
+156:         val titleBlock = Table()
+157:         titleBlock.add(titleLabel).left().growX().minWidth(0f).row()
+158:         titleBlock.add(coordLabel).left().growX().minWidth(0f)
+159:         val header = Table()
+160:         header.add(titleBlock).expandX().fillX().minWidth(0f).padRight(gap)
+161:         header.add(badgeLabel).padRight(gap)
+162:         header.add(closeButton).size(btnH * 0.9f)
+163: 
+164:         val divider = Image(white)
+165:         divider.color = Color(TacticalArt.EDGE)
+166: 
+167:         add(header).growX().padBottom(gap).row()
+168:         add(divider).growX().height(1f).padBottom(gap).row()
+169:         add(scroll).grow().minHeight(0f).row()
+170:         add(footer).growX().padTop(gap)
+171:     }
+172: 
+173:     // ================================================================ public API
+174: 
+175:     fun show(provider: () -> InspectorSnapshot?, onSwitch: () -> Unit = {}) {
+176:         this.provider = provider
+177:         switchHandler = onSwitch
+178:         shownSwitch = null
+179:         shownStatus = null
+180:         shownHasWorker = null
+181:         deleteArmed = false
+182:         deleteButton.setText("Hapus")
+183:         refreshTimer = 0f
+184:         isOpen = true
+185:         clearActions()
+186:         if (!refresh()) return
+187:         isVisible = true
+188:         toFront()
+189:         relayout()
+190:         val host = stage ?: return
+191:         if (landscape) setPosition(host.width + 4f, targetY) else setPosition(targetX, -height)
+192:         addAction(Actions.moveTo(targetX, targetY, SLIDE_SECONDS, Interpolation.pow2Out))
+193:     }
+194: 
+195:     fun hide() {
+196:         if (!isOpen) return
+197:         isOpen = false
+198:         provider = null
+199:         switchHandler = {}
+200:         clearActions()
+201:         val host = stage
+202:         val offX = if (landscape) (host?.width ?: (x + width)) + 4f else x
+203:         val offY = if (landscape) y else -height
+204:         addAction(
+205:             Actions.sequence(
+206:                 Actions.moveTo(offX, offY, SLIDE_SECONDS, Interpolation.pow2In),
+207:                 Actions.visible(false)
+208:             )
+209:         )
+210:         onClose()
+211:     }
+212: 
+213:     fun reflow() {
+214:         if (isOpen && !hasActions()) relayout()
+215:     }
+216: 
+217:     override fun act(delta: Float) {
+218:         super.act(delta)
+219:         if (!isOpen) return
+220:         if (deleteArmed) {
+221:             deleteTimer -= delta
+222:             if (deleteTimer <= 0f) {
+223:                 deleteArmed = false
+224:                 deleteButton.setText("Hapus")
+225:             }
+226:         }
+227:         refreshTimer += delta
+228:         if (refreshTimer >= REFRESH_SECONDS) {
+229:             refreshTimer = 0f
+230:             if (refresh() && !hasActions()) relayout()
+231:         }
+232:     }
+233: 
+234:     // ================================================================ building blocks
+235: 
+236:     private fun valueLabel(): Label {
+237:         val l = Label("", Label.LabelStyle(font, Color(TacticalArt.TEXT)))
+238:         l.setAlignment(Align.right)
+239:         return l
+240:     }
+241: 
+242:     private fun statusColor(s: InspectorStatus): Color = when (s) {
+243:         InspectorStatus.BALANCED_GREEN -> TacticalArt.EMERALD
+244:         InspectorStatus.STARVED_YELLOW -> TacticalArt.AMBER
+245:         InspectorStatus.BOTTLENECK_RED -> TacticalArt.RED
+246:         InspectorStatus.NO_POWER_GRAY -> TacticalArt.GRAY
+247:     }
+248: 
+249:     private fun badgeStyle(s: InspectorStatus): Label.LabelStyle = badgeStyles.getOrPut(s) {
+250:         val c = statusColor(s)
+251:         val bg = TacticalArt.slate(uiSkin, Color(c.r * 0.22f, c.g * 0.22f, c.b * 0.22f, 0.95f), c, null, TacEdge.NONE, 5)
+252:         bg.leftWidth = lh * 0.6f
+253:         bg.rightWidth = lh * 0.6f
+254:         bg.topHeight = lh * 0.2f
+255:         bg.bottomHeight = lh * 0.2f
+256:         val style = Label.LabelStyle(font, Color(c))
+257:         style.background = bg
+258:         style
+259:     }
+260: 
+261:     private fun sectionHeader(text: String, color: Color): Table {
+262:         val t = Table()
+263:         t.add(Label(text, Label.LabelStyle(font, Color(color)))).left().padRight(lh * 0.5f)
+264:         val line = Image(white)
+265:         line.color = Color(TacticalArt.EDGE)
+266:         t.add(line).growX().height(1f)
+267:         return t
+268:     }
+269: 
+270:     private fun metricRow(caption: String, value: Label): Table {
+271:         val row = Table()
+272:         row.add(Label(caption, Label.LabelStyle(font, Color(TacticalArt.MUTED)))).left().expandX().fillX().minWidth(0f)
+273:         row.add(value).right().padLeft(lh * 0.5f)
+274:         return row
+275:     }
+276: 
+277:     private fun buildBody(hasWorker: Boolean) {
+278:         shownHasWorker = hasWorker
+279:         shownContentWidth = contentWidth
+280:         body.clearChildren()
+281:         val w = contentWidth
+282:         val gap = lh * 0.35f
+283:         body.add(sectionHeader("METRIK IE", TacticalArt.AMBER)).width(w).padBottom(gap).row()
+284:         body.add(metricRow("Standard Cycle", standardValue)).width(w).padBottom(gap * 0.6f).row()
+285:         body.add(metricRow("Actual Cycle", actualValue)).width(w).padBottom(gap * 0.6f).row()
+286:         body.add(metricRow("Motion Transfer", motionValue)).width(w).padBottom(gap).row()
+287:         body.add(utilMeter).width(w).height(meterH).padBottom(gap * 0.6f).row()
+288:         body.add(oeeMeter).width(w).height(meterH).padBottom(gap).row()
+289:         body.add(metricRow("Waste Stored", wasteValue)).width(w).padBottom(gap * 0.6f).row()
+290:         body.add(metricRow("Defect Six Sigma", defectValue)).width(w).padBottom(gap).row()
+291:         if (hasWorker) {
+292:             body.add(sectionHeader("PEKERJA", TacticalArt.CYAN)).width(w).padBottom(gap).row()
+293:             val seg = Table()
+294:             seg.add(humanButton).growX().uniformX().height(btnH).padRight(gap * 0.6f)
+295:             seg.add(robotButton).growX().uniformX().height(btnH)
+296:             body.add(seg).width(w).padBottom(gap).row()
+297:             body.add(workerMeter).width(w).height(meterH).padBottom(gap * 0.6f).row()
+298:             body.add(workerState).width(w).left().padBottom(gap).row()
+299:             body.add(repairButton).width(w).height(btnH).padBottom(gap).row()
+300:         }
+301:         body.add(sectionHeader("DIAGNOSIS", TacticalArt.EMERALD)).width(w).padBottom(gap).row()
+302:         body.add(diagnosisLabel).width(w).left()
+303:     }
+304: 
+305:     private fun updateFooter(action: InspectorSwitch) {
+306:         if (action == shownSwitch) return
+307:         shownSwitch = action
+308:         footer.clearChildren()
+309:         val gap = lh * 0.4f
+310:         if (action != InspectorSwitch.NONE) {
+311:             recipeButton.setText(action.caption)
+312:             footer.add(recipeButton).growX().uniformX().height(btnH).padRight(gap)
+313:         }
+314:         footer.add(rotateButton).growX().uniformX().height(btnH).padRight(gap)
+315:         footer.add(deleteButton).growX().uniformX().height(btnH)
+316:     }
+317: 
+318:     // ================================================================ actions
+319: 
+320:     private fun switchWorker(wantHuman: Boolean) {
+321:         val coord = currentCoord ?: return
+322:         val currentHuman = (V3RuntimeState.workers[coord] ?: WorkerAssignment()).type == WorkerType.HUMAN
+323:         if (currentHuman != wantHuman) onToggleWorker(coord)
+324:         refresh()
+325:     }
+326: 
+327:     private fun repairNow() {
+328:         val coord = currentCoord ?: return
+329:         onRepair(coord)
+330:         refresh()
+331:     }
+332: 
+333:     private fun deletePressed() {
+334:         val coord = currentCoord ?: return
+335:         if (!deleteArmed) {
+336:             deleteArmed = true
+337:             deleteTimer = 3f
+338:             deleteButton.setText("Yakin Hapus?")
+339:             return
+340:         }
+341:         deleteArmed = false
+342:         deleteButton.setText("Hapus")
+343:         onDelete(coord)
+344:         hide()
+345:     }
+346: 
+347:     // ================================================================ refresh
+348: 
+349:     private fun refresh(): Boolean {
+350:         val source = provider ?: return false
+351:         val data = source()
+352:         if (data == null) {
+353:             hide()
+354:             return false
+355:         }
+356:         val coord = data.coord
+357:         if (currentCoord != coord) {
+358:             deleteArmed = false
+359:             deleteButton.setText("Hapus")
+360:         }
+361:         currentCoord = coord
+362:         val hasWorker = data.hasWorker ?: (V3RuntimeState.workers[coord] != null)
+363:         if (shownHasWorker != hasWorker || abs(shownContentWidth - contentWidth) > 0.5f) buildBody(hasWorker)
+364: 
+365:         titleLabel.setText(data.machineName)
+366:         coordLabel.setText("Petak (${coord.x}, ${coord.z})")
+367:         if (shownStatus != data.status) {
+368:             shownStatus = data.status
+369:             badgeLabel.style = badgeStyle(data.status)
+370:         }
+371:         badgeLabel.setText(data.status.label)
+372: 
+373:         standardValue.setText(seconds(data.standardCycleSeconds))
+374:         actualValue.setText(actualCycle(data))
+375:         motionValue.setText(seconds(data.motionTransferSeconds))
+376:         wasteValue.setText(if (data.wasteStored == null) "N/A" else String.format(Locale.US, "%.1f unit", data.wasteStored))
+377:         defectValue.setText(defectText(data.defectPercent))
+378: 
+379:         val util = data.utilizationPercent
+380:         utilMeter.text = "Utilization ${percent(util)}"
+381: utilMeter.fraction = if (util != null) util / 100f else -1f utilMeter.fillColor.set(TacticalArt.CYAN) val oee = data.oeePercent oeeMeter.text = "OEE ${percent(oee)}" oeeMeter.fraction = if (oee != null) oee / 100f else -1f oeeMeter.fillColor.set( if (oee == null) TacticalArt.GRAY else if (oee >= 85f) TacticalArt.EMERALD else if (oee >= 60f) TacticalArt.AMBER else TacticalArt.RED ) diagnosisLabel.setText(data.diagnosis ?: diagnose(data)) if (hasWorker) refreshWorker(coord) updateFooter(data.switchAction) return true } private val stateStyles = HashMap<Color, Label.LabelStyle>() private fun stateStyle(c: Color): Label.LabelStyle = stateStyles.getOrPut(c) { Label.LabelStyle(font, Color(c)) } private fun refreshWorker(coord: GridCoord) { val worker = V3RuntimeState.workers[coord] ?: WorkerAssignment() val andon = V3RuntimeState.andonByCoord[coord] val broken = worker.isBroken || andon == AndonState.BROKEN_RED val human = worker.type == WorkerType.HUMAN val pct = worker.staminaPercent.coerceIn(0f, 100f) val tired = V3RuntimeState.gameMode != GameMode.EASY && worker.staminaPercent < 30f humanButton.setTone(if (human) TacTone.CYAN else TacTone.NEUTRAL) robotButton.setTone(if (human) TacTone.NEUTRAL else TacTone.AMBER) workerMeter.text = (if (human) "Stamina " else "Uptime ") + "${pct.roundToInt()}%" workerMeter.fraction = pct / 100f workerMeter.fillColor.set( if (pct >= 50f) TacticalArt.EMERALD else if (pct >= 30f) TacticalArt.AMBER else TacticalArt.RED ) val stateText: String val stateColor: Color if (broken && worker.repairRemainingSec > 0f) { stateText = "Rusak, perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk" stateColor = TacticalArt.RED } else if (broken) { stateText = "Mesin rusak" stateColor = TacticalArt.RED } else if (andon == AndonState.NO_POWER_GRAY) { stateText = "Tanpa listrik" stateColor = TacticalArt.AMBER } else if (tired) { stateText = if (human) "Lelah, siklus +20%" else "Performa turun, siklus +20%" stateColor = TacticalArt.AMBER } else if (andon == AndonState.WARNING_YELLOW) { stateText = "Peringatan" stateColor = TacticalArt.AMBER } else { stateText = "Normal" stateColor = TacticalArt.EMERALD } workerState.style = stateStyle(stateColor) workerState.setText(stateText) repairButton.setText( if (broken && worker.repairRemainingSec > 0f) "Perbaikan ${ceil(worker.repairRemainingSec).toInt()} dtk" else "Perbaiki Manual" ) repairButton.setTone(if (broken) TacTone.RED else TacTone.NEUTRAL) repairButton.clickable = broken repairButton.setDimmed(!broken) } // ================================================================ layout private fun relayout() { val host = stage ?: return landscape = host.width >= host.height val panelW = if (landscape) { min(host.width * 0.46f, max(lh * 19f, min(host.width * 0.30f, 560f))) } else { min(host.width * 0.94f, 760f) } val edgePad = lh * 0.6f val accentPad = 6f val padLeft = edgePad + if (landscape) accentPad else 0f val padTop = edgePad + if (landscape) 0f else accentPad background = TacticalArt.slate( uiSkin, TacticalArt.PANEL_SOLID, TacticalArt.EDGE, TacticalArt.AMBER, if (landscape) TacEdge.LEFT else TacEdge.TOP, 10 ) pad(padTop, padLeft, edgePad, edgePad) contentWidth = max(panelW - padLeft - edgePad - 4f, 120f) val builtWorker = shownHasWorker if (builtWorker != null && abs(shownContentWidth - contentWidth) > 0.5f) buildBody(builtWorker) setWidth(panelW) invalidateHierarchy() validate() val maxH = if (landscape) host.height - topMargin - bottomMargin - lh * 0.4f else host.height * 0.62f setHeight(min(prefHeight, max(maxH, 120f))) invalidate() validate() if (landscape) { targetX = host.width - panelW - sideMargin targetY = host.height - topMargin - height if (targetY < bottomMargin) targetY = bottomMargin } else { targetX = (host.width - panelW) / 2f targetY = bottomMargin } setPosition(targetX, targetY) } // ================================================================ formatting + diagnosis private fun seconds(value: Float?): String = if (value == null) "N/A" else String.format(Locale.US, "%.2f s", value) private fun percent(value: Float?): String = if (value == null) "N/A" else String.format(Locale.US, "%.1f%%", value) private fun actualCycle(data: InspectorSnapshot): String { val standard = data.standardCycleSeconds val actual = data.actualCycleSeconds if (standard == null || actual == null || standard <= 0f) return seconds(actual) val deviation = (actual - standard) / standard * 100f return String.format(Locale.US, "%.2f s (%+.1f%%)", actual, deviation) } /** Short-term sigma level (with the conventional 1.5 sigma shift) from a defect rate in percent. */ private fun sigmaLevel(defectPercent: Float): Float? { val p = defectPercent / 100.0 if (p <= 0.0 || p >= 1.0) return null val q = if (p > 0.5) 1.0 - p else p val t = sqrt(-2.0 * ln(q)) val z = t - (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t) val signed = if (p > 0.5) -z else z return (signed + 1.5).toFloat() } private fun defectText(defect: Float?): String { if (defect == null) return "N/A" val sigma = sigmaLevel(defect) val base = String.format(Locale.US, "%.2f%%", defect) return if (sigma == null) "$base (>6 sigma)" else String.format(Locale.US, "%s (%.1f sigma)", base, sigma) } private fun diagnose(data: InspectorSnapshot): String { val measured = "Utilization ${percent(data.utilizationPercent)}, OEE ${percent(data.oeePercent)}." val reason = when (data.status) { InspectorStatus.BALANCED_GREEN -> "Seimbang: pasokan, proses, dan keluaran berjalan selaras." InspectorStatus.STARVED_YELLOW -> "Kekurangan bahan: periksa jalur masuk, arah konveyor, dan pasokan hulu." InspectorStatus.BOTTLENECK_RED -> "Bottleneck: stasiun ini menahan aliran atau keluarannya tersumbat. " + "Tambah mesin paralel atau bersihkan jalur berikutnya." InspectorStatus.NO_POWER_GRAY -> "Tanpa daya: sambungkan ke jaringan listrik atau tambah pembangkit." } return "$reason $measured" } private companion object { const val SLIDE_SECONDS = 0.22f const val REFRESH_SECONDS = 0.25f }
+382: 
+383: }

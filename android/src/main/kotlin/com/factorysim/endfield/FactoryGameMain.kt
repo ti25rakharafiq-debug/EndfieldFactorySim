@@ -433,12 +433,12 @@ class FactoryGameMain : ApplicationAdapter() {
 
     // ------------------------------------------------------------------ V3 simulation hooks
 
-    /** Feeds the engine at most one fixed step per call, so V3 effects can wrap every step. */
+    /**
+     * Feeds the engine at most one fixed step per call, so V3 effects can wrap every step.
+     * At speed 0.0x (pause) every sub-step is skipped, so FIXED_STEP / speed is never evaluated.
+     */
     private fun runSimulation(delta: Float, speed: Float) {
-        if (speed <= 0f) {
-            simulationEngine.update(delta)
-            return
-        }
+        if (speed < MIN_SIM_SPEED) return
         val maxSlice = SimulationEngine.FIXED_STEP / speed
         var remaining = delta
         var guard = 0
@@ -912,8 +912,10 @@ class FactoryGameMain : ApplicationAdapter() {
             return
         }
 
-        val speed = CheatFlags.simSpeedMultiplier.coerceAtLeast(0f)
-        val simDelta = delta * speed
+        // NaN / Infinity from a bad flag value fall back to normal speed; negatives clamp to pause.
+        val rawSpeed = CheatFlags.simSpeedMultiplier
+        val speed = if (rawSpeed.isNaN() || rawSpeed.isInfinite()) 1f else rawSpeed.coerceAtLeast(0f)
+        val simDelta = if (speed < MIN_SIM_SPEED) 0f else delta * speed
         renderTimeSec += delta
 
         // 1. V3 systems
@@ -924,7 +926,7 @@ class FactoryGameMain : ApplicationAdapter() {
             simulationEngine.totalPowerConsumedKw
         )
 
-        // 2. Simulation with worker, waste and Six Sigma effects
+        // 2. Simulation with worker, waste and Six Sigma effects (skipped entirely while paused)
         runSimulation(delta, speed)
         refreshRuntimeState(delta)
 
@@ -965,6 +967,7 @@ class FactoryGameMain : ApplicationAdapter() {
     private companion object {
         const val TAG = "FactoryGameMain"
         const val MAX_SLICES = 240
+        const val MIN_SIM_SPEED = 0.001f
         const val STATE_REFRESH_SEC = 0.2f
         const val QC_INTERCEPT_PROGRESS = 0.75f
         const val SOLID_WASTE_PER_CYCLE = 0.5f
