@@ -81,8 +81,23 @@ class V4PbrWorldRenderer(
         private const val FLOOR_TILE_SIZE = 4f
         private const val BELT_SPEED = 0.68f
         private const val FAST_SPEED = 1.45f
-        /** Ubah ke -1f bila tekstur sabuk terlihat berjalan terbalik. */
-        private const val BELT_UV_SIGN = 1f
+        /**
+         * Sumbu geser UV sabuk. true = offsetV (pola chevron di tekstur melintang terhadap sumbu V);
+         * ubah ke false bila pada model tertentu arah gerak sabuk berada di sumbu U.
+         */
+        private const val BELT_UV_SCROLL_AXIS_V = true
+        /**
+         * Arah geser. Bila sabuk tampak berjalan berlawanan dengan arah gerak item, ubah ke -1f
+         * (tidak perlu menyentuh bagian lain kode).
+         */
+        private const val BELT_UV_DIRECTION = 1f
+        /**
+         * Kerapatan tiling tekstur sabuk (scaleU/scaleV). Pilih kelipatan 0.25f agar putaran
+         * offset menyambung tanpa lompatan.
+         */
+        private const val BELT_UV_SCALE = 2.0f
+        /** Fase sabuk dibungkus pada nilai ini (kelipatan semua BELT_UV_SCALE yang wajar). */
+        private const val BELT_PHASE_WRAP = 16f
         /** Offset awal non-nol agar varian shader transform UV ikut dikompilasi. */
         private const val UV_EPSILON = 0.0001f
         private const val TUNNEL_ITEM_Y = -0.35f
@@ -189,11 +204,14 @@ class V4PbrWorldRenderer(
         var joints: List<Joint?> = emptyList()
     }
 
+    /** Satu atribut tekstur yang digeser; [tiling] = scaleU/V yang dipakai atribut ini. */
+    private class BeltLayer(val attribute: TextureAttribute, val tiling: Float)
+
     private class NodeVisual(val scene: Scene, val procedural: Boolean, val exit: Boolean) {
         var stamp = 0
         var sceneAttached = true
         var scrollOffset = 0f
-        var scrollTextures: List<TextureAttribute> = emptyList()
+        var scrollTextures: List<BeltLayer> = emptyList()
         var glows: List<Glow> = emptyList()
     }
 
@@ -201,7 +219,6 @@ class V4PbrWorldRenderer(
     private val nodeVisuals = HashMap<LogisticsNode, NodeVisual>()
     private val ghostInstances = HashMap<Pair<MachineType, Boolean>, ModelInstance>()
     private val itemInstances = HashMap<MaterialId, ModelInstance>()
-    private var beltTreadTexture: Texture? = null
     private val tmpQuat = Quaternion()
 
     // particles
@@ -770,33 +787,9 @@ class V4PbrWorldRenderer(
         return visual
     }
 
-    private fun ensureBeltTreadTexture(): Texture {
-        beltTreadTexture?.let { return it }
-        val size = 64
-        val pm = Pixmap(size, size, Pixmap.Format.RGBA8888)
-        pm.setColor(0.24f, 0.27f, 0.31f, 1f)
-        pm.fill()
-        pm.setColor(0.88f, 0.93f, 0.98f, 1f)
-        for (y in 0 until size) {
-            for (x in 0 until size) {
-                val dx = kotlin.math.abs(x - size / 2)
-                val band = (y + dx) % 16
-                if (band in 0..4 && dx < 24) {
-                    pm.drawPixel(x, y)
-                }
-            }
-        }
-        val tex = Texture(pm)
-        pm.dispose()
-        tex.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat)
-        tex.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
-        beltTreadTexture = tex
-        return tex
-    }
-
-    private fun cloneBeltTextureAttributes(instance: ModelInstance, procedural: Boolean): List<TextureAttribute> {
-        val scrolling = ArrayList<TextureAttribute>()
-        val tread = ensureBeltTreadTexture()
+    private fun cloneBeltTextureAttributes(instance: ModelInstance, procedural: Boolean): List<BeltLayer> {
+        val scrolling = ArrayList<BeltLayer>()
+        val beltTex = assets.obtainBeltTexture()
         val belts = instance.materials.filter { m ->
             val id = (m.id ?: "").lowercase()
             id.contains("rubber") || id.contains("belt")
@@ -807,17 +800,25 @@ class V4PbrWorldRenderer(
             var baseColor = material.get(PBRTextureAttribute.BaseColorTexture) as? TextureAttribute
             val diffuse = material.get(TextureAttribute.Diffuse) as? TextureAttribute
             if (baseColor == null && diffuse == null && material in belts) {
-                val attr = PBRTextureAttribute(PBRTextureAttribute.BaseColorTexture, tread)
+                // cadangan bila injeksi V4AssetManager tidak terjadi (mis. .glb hilang)
+                val attr = PBRTextureAttribute(PBRTextureAttribute.BaseColorTexture, beltTex)
                 material.set(attr)
+                material.set(PBRColorAttribute.createBaseColorFactor(Color(1f, 1f, 1f, 1f)))
                 baseColor = attr
             }
             for (attribute in listOfNotNull(baseColor, diffuse).distinct()) {
+                // salin per instance agar offset tiap sabuk independen
                 val copy = attribute.copy() as TextureAttribute
                 copy.textureDescription.uWrap = Texture.TextureWrap.Repeat
                 copy.textureDescription.vWrap = Texture.TextureWrap.Repeat
+                // tiling hanya untuk tekstur sabuk prosedural; tekstur bawaan model dibiarkan
+                val tiling = if (copy.textureDescription.texture === beltTex) BELT_UV_SCALE else 1f
+                copy.scaleU = tiling
+                copy.scaleV = tiling
+                copy.offsetU = UV_EPSILON
                 copy.offsetV = UV_EPSILON
                 material.set(copy)
-                scrolling.add(copy)
+                scrolling.add(BeltLayer(copy, tiling))
             }
         }
         return scrolling
@@ -859,17 +860,25 @@ class V4PbrWorldRenderer(
             val flipped = v.exit && !v.procedural
             place(instance, x, z, node.facing, node.type, v.procedural, if (flipped) TUNNEL_EXIT_YAW else 0f)
 
-            // fase sabuk tetap maju di luar layar; berhenti saat macet
-            if (!node.isJammed) {
+            // fase sabuk tetap maju di luar layar; berhenti saat macet atau saat simulasi pause (multiplier 0)
+            val simSpeed = CheatFlags.simSpeedMultiplier.toFloat()
+            if (!node.isJammed && simSpeed > 0f) {
                 val speed = if (node.type == MachineType.FAST_CONVEYOR) FAST_SPEED else BELT_SPEED
-                v.scrollOffset = (v.scrollOffset + delta * speed * CheatFlags.simSpeedMultiplier.toFloat()) % 1f
+                v.scrollOffset = (v.scrollOffset + delta * speed * simSpeed) % BELT_PHASE_WRAP
             }
             if (inView) {
                 // model yang diputar 180 derajat harus digeser ke arah sebaliknya
-                val sign = if (flipped) -BELT_UV_SIGN else BELT_UV_SIGN
-                for (attribute in v.scrollTextures) {
-                    attribute.offsetU = 0f
-                    attribute.offsetV = UV_EPSILON + v.scrollOffset * sign
+                val dir = if (flipped) -BELT_UV_DIRECTION else BELT_UV_DIRECTION
+                for (layer in v.scrollTextures) {
+                    // 1 kotak/detik = 1 panjang tile = `tiling` kali periode tekstur
+                    val shift = UV_EPSILON + (v.scrollOffset * layer.tiling * dir) % 1f
+                    if (BELT_UV_SCROLL_AXIS_V) {
+                        layer.attribute.offsetU = UV_EPSILON
+                        layer.attribute.offsetV = shift
+                    } else {
+                        layer.attribute.offsetU = shift
+                        layer.attribute.offsetV = UV_EPSILON
+                    }
                 }
             }
             if (v.procedural) modelFactory.animate(instance, time)
@@ -1392,8 +1401,6 @@ class V4PbrWorldRenderer(
         diffuseCubemap?.dispose()
         specularCubemap?.dispose()
         brdfLut?.dispose()
-        beltTreadTexture?.dispose()
-        beltTreadTexture = null
         plainBatch.dispose()
         shapeRenderer.dispose()
         realistic.dispose()
