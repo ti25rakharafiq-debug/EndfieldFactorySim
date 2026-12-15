@@ -42,7 +42,7 @@ object TutorialManager {
     @Volatile
     private var memoryCompleted = false
 
-    private val chapters: List<TutorialChapter> by lazy { buildChapters() }
+    private val cachedChapters: List<TutorialChapter> by lazy { buildChapters() }
 
     private fun prefsOrNull(): Preferences? =
         try {
@@ -82,6 +82,8 @@ object TutorialManager {
         }
     }
 
+
+    fun getChapters(): List<TutorialChapter> = cachedChapters
 
     // ================================================================ builders
 

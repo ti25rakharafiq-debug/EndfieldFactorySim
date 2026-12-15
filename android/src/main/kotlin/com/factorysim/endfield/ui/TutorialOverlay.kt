@@ -362,7 +362,7 @@ class TutorialOverlay(
         private set
 
     private val art = TutorialArt()
-    private val chapters: List<TutorialChapter> = TutorialManager.chapters
+    private val chapters: List<TutorialChapter> = TutorialManager.getChapters()
     private val backdrop = Image(art.white)
     private val card = Table()
     private val measureLayout = GlyphLayout()
