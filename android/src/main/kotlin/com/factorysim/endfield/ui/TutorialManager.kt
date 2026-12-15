@@ -82,7 +82,6 @@ object TutorialManager {
         }
     }
 
-    fun getChapters(): List<TutorialChapter> = chapters
 
     // ================================================================ builders
 
