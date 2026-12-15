@@ -2,6 +2,7 @@ package com.factorysim.endfield
 
 import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.Gdx
+import com.badlogic.gdx.InputAdapter
 import com.badlogic.gdx.InputMultiplexer
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
@@ -83,6 +84,9 @@ class FactoryGameMain : ApplicationAdapter() {
 
     private var renderTimeSec = 0f
     private var stateTimerSec = 0f
+
+    /** Belt item ids that already went through the Six Sigma roll. */
+    private val inspectedItemIds = HashSet<Long>()
 
     private class MachineSnapshot(
         val machine: MachineEntity,
@@ -189,13 +193,24 @@ class FactoryGameMain : ApplicationAdapter() {
         // Every production machine (seeded, loaded or templated) gets a default operator.
         ensureWorkers()
 
-        Gdx.input.inputProcessor = InputMultiplexer(stage, cameraController)
+        // While the tutorial is open, touches the stage did not consume must not reach the 3D world.
+        val tutorialInputGuard = object : InputAdapter() {
+            override fun touchDown(screenX: Int, screenY: Int, pointer: Int, button: Int): Boolean =
+                hud.isTutorialOpen()
+
+            override fun scrolled(amountX: Float, amountY: Float): Boolean = hud.isTutorialOpen()
+        }
+        Gdx.input.inputProcessor = InputMultiplexer(stage, tutorialInputGuard, cameraController)
 
         if (lastWidth > 0 && lastHeight > 0) {
             worldRenderer.resize(lastWidth, lastHeight)
             modMenu.resize(lastWidth, lastHeight)
+            hud.resize(lastWidth, lastHeight)
         }
         ready = true
+
+        // Last step, so the tutorial sits above every other stage actor.
+        hud.checkAndShowFirstLaunchTutorial()
     }
 
     // ------------------------------------------------------------------ loading screen
@@ -414,6 +429,8 @@ class FactoryGameMain : ApplicationAdapter() {
         V3RuntimeState.audioSfxEnabled = sfx
         V3RuntimeState.audioBgmEnabled = bgm
         V3RuntimeState.masterVolume = volume
+
+        inspectedItemIds.clear()
     }
 
     private fun forgetTile(coord: GridCoord) {
@@ -443,7 +460,7 @@ class FactoryGameMain : ApplicationAdapter() {
             val snapshots = grid.getAllMachines().map { prepareMachine(it) }
             simulationEngine.update(slice)
             snapshots.forEach { finishMachine(it) }
-            qualitySystem.inspectOutputs()
+            rollNewBeltItems()
             remaining -= slice
             guard++
         }
@@ -529,6 +546,31 @@ class FactoryGameMain : ApplicationAdapter() {
         }
     }
 
+    private fun rollNewBeltItems() {
+        val qcOutputs = grid.getAllMachines()
+            .filter { it.type == MachineType.QC_STATION }
+            .map { it.coord.step(it.facing) }
+            .toHashSet()
+        for (node in grid.getAllLogistics()) {
+            for (item in node.itemsOnBelt) {
+                if (item.material.tier <= 1 || !inspectedItemIds.add(item.id)) continue
+                // Items leaving a QC station have already passed inspection.
+                if (node.coord in qcOutputs) continue
+                rollItem(node.coord, item.id.toInt())
+            }
+        }
+    }
+
+    private fun rollItem(coord: GridCoord, itemId: Int) {
+        val countedBefore = V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems
+        val defective = qualitySystem.rollSixSigmaDefect(coord, itemId)
+        if (defective) V3RuntimeState.defectItemIds.add(itemId)
+        // Count here only if the quality system did not already count this roll.
+        if (V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems == countedBefore) {
+            if (defective) V3RuntimeState.totalDefectItems++ else V3RuntimeState.totalGoodItems++
+        }
+    }
+
     /** A working QC station pulls defective items off its feeder belt and sends them to reject. */
     private fun routeDefectsAtQc() {
         for (node in grid.getAllLogistics()) {
@@ -569,9 +611,8 @@ class FactoryGameMain : ApplicationAdapter() {
         val liveIds = HashSet<Long>()
         for (node in grid.getAllLogistics()) {
             for (item in node.itemsOnBelt) liveIds.add(item.id)
-            // Item di dalam terowongan masih hidup; status cacatnya tidak boleh hilang.
-            for (transit in node.tunnelTransit) liveIds.add(transit.item.id)
         }
+        inspectedItemIds.retainAll(liveIds)
         val liveShortIds = liveIds.mapTo(HashSet<Int>()) { it.toInt() }
         V3RuntimeState.defectItemIds.retainAll(liveShortIds)
     }
@@ -579,7 +620,7 @@ class FactoryGameMain : ApplicationAdapter() {
     // ------------------------------------------------------------------ world interaction
 
     private fun handleWorldTap(coord: GridCoord) {
-        if (!ready) return
+        if (!ready || hud.isTutorialOpen()) return
         hud.dismissGuide()
         val cell = grid.getCell(coord) ?: return
         val occupied = cell.machine != null || cell.logistics != null
@@ -683,7 +724,7 @@ class FactoryGameMain : ApplicationAdapter() {
     private fun handleDragUpdated(path: List<GridCoord>) {
         if (!ready) return
         val type = beltTypeOrNull()
-        if (type == null || path.isEmpty()) {
+        if (hud.isTutorialOpen() || type == null || path.isEmpty()) {
             worldRenderer.dragGhostPath = emptyList()
             if (pendingCoord == null) worldRenderer.ghost = null
             return
@@ -705,7 +746,7 @@ class FactoryGameMain : ApplicationAdapter() {
         if (!ready) return
         worldRenderer.dragGhostPath = emptyList()
         val type = beltTypeOrNull()
-        if (type == null || path.isEmpty()) {
+        if (hud.isTutorialOpen() || type == null || path.isEmpty()) {
             if (pendingCoord == null) worldRenderer.ghost = null
             return
         }
@@ -867,6 +908,7 @@ class FactoryGameMain : ApplicationAdapter() {
         if (ready) {
             worldRenderer.resize(width, height)
             modMenu.resize(width, height)
+            hud.resize(width, height)
         }
     }
 
@@ -922,6 +964,7 @@ class FactoryGameMain : ApplicationAdapter() {
     override fun dispose() {
         Gdx.input.inputProcessor = null
         if (ready) {
+            hud.dispose()
             audioEngine.dispose()
             modMenu.dispose()
             environmentRenderer.dispose()

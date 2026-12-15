@@ -337,6 +337,12 @@ internal object TacticalArt {
     private fun paint(g: TacGlyph, name: String) {
         when (name) {
             "bolt" -> boltShape(g)
+            "help" -> {
+                g.line(0.30f, 0.32f, 0.35f, 0.19f, 0.12f); g.line(0.35f, 0.19f, 0.50f, 0.13f, 0.12f)
+                g.line(0.50f, 0.13f, 0.65f, 0.19f, 0.12f); g.line(0.65f, 0.19f, 0.70f, 0.32f, 0.12f)
+                g.line(0.70f, 0.32f, 0.65f, 0.44f, 0.12f); g.line(0.65f, 0.44f, 0.50f, 0.55f, 0.12f)
+                g.line(0.50f, 0.55f, 0.50f, 0.64f, 0.12f); g.circle(0.50f, 0.84f, 0.08f)
+            }
             "battery" -> {
                 g.rect(0.10f, 0.30f, 0.72f, 0.40f); g.rect(0.82f, 0.42f, 0.08f, 0.16f)
                 g.erase(); g.rect(0.16f, 0.36f, 0.60f, 0.28f)
@@ -672,6 +678,39 @@ internal class TacticalMeter(skin: Skin, private val meterFont: BitmapFont) : Ac
     }
 }
 
+/** Glow and breathing outline drawn over its parent button while the button is being highlighted. */
+private class TacPulseRing(private val white: TextureRegionDrawable) : Actor() {
+    var phase = 0f
+
+    init {
+        touchable = Touchable.disabled
+        isVisible = false
+    }
+
+    override fun draw(batch: Batch, parentAlpha: Float) {
+        val host = parent ?: return
+        val beat = 0.5f + 0.5f * sin(phase * 7f)
+        val glow = TacticalArt.AMBER
+        val a = parentAlpha * color.a
+
+        batch.setColor(glow.r, glow.g, glow.b, (0.08f + 0.24f * beat) * a)
+        white.draw(batch, x, y, host.width, host.height)
+
+        val grow = 1f + 4f * beat
+        val t = 3f
+        val left = x - grow
+        val bottom = y - grow
+        val w = host.width + grow * 2f
+        val h = host.height + grow * 2f
+        batch.setColor(glow.r, glow.g, glow.b, (0.55f + 0.45f * beat) * a)
+        white.draw(batch, left, bottom, w, t)
+        white.draw(batch, left, bottom + h - t, w, t)
+        white.draw(batch, left, bottom + t, t, h - t * 2f)
+        white.draw(batch, left + w - t, bottom + t, t, h - t * 2f)
+        batch.setColor(1f, 1f, 1f, 1f)
+    }
+}
+
 class V4TacticalHud(
     private val uiSkin: Skin,
     private val hostStage: Stage,
@@ -787,6 +826,17 @@ class V4TacticalHud(
     private var guide: Table? = null
     private var guideTimer = 0f
 
+    // ---------------------------------------------------------------- tutorial
+    private val tutorialButton = TacticalButton(uiSkin, "help", "TUTORIAL", TacTone.NEUTRAL, iconSize) { openTutorialMenu() }
+    private val tutorialRing = TacPulseRing(white)
+    private var highlightTimer = 0f
+    private val tutorialOverlay: TutorialOverlay = TutorialOverlay(
+        skin = uiSkin,
+        fontTitle = bodyFont,
+        fontBody = font,
+        onTutorialSkippedToHudButton = { highlightTutorialButton() }
+    )
+
     init {
         touchable = Touchable.childrenOnly
         buildStrip()
@@ -816,6 +866,33 @@ class V4TacticalHud(
         stage.addActor(this)
         toFront()
         layoutAll()
+        stage.addActor(tutorialOverlay)
+        tutorialOverlay.toFront()
+        syncTutorialSize()
+    }
+
+    /** Opens the tutorial on first launch only. Call after every other actor has been added to the stage. */
+    fun checkAndShowFirstLaunchTutorial() {
+        if (TutorialManager.isTutorialCompleted() || tutorialOverlay.isOpen) return
+        dismissGuide()
+        setMenu(false)
+        syncTutorialSize()
+        tutorialOverlay.toFront()
+        tutorialOverlay.showFirstLaunch()
+    }
+
+    fun isTutorialOpen(): Boolean = tutorialOverlay.isOpen
+
+    /** Call after the stage viewport has been updated. */
+    fun resize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        layoutAll()
+        syncTutorialSize()
+    }
+
+    fun dispose() {
+        tutorialOverlay.remove()
+        tutorialOverlay.dispose()
     }
 
     fun clearSelection() {
@@ -894,7 +971,11 @@ class V4TacticalHud(
             lastW = w
             lastH = h
             if (modalKind != HudModal.NONE) openModal(modalKind)
+            syncTutorialSize()
         }
+        updateTutorialHighlight(delta)
+        // Toasts, modals and panels added later must not cover an open tutorial.
+        if (tutorialOverlay.isOpen) tutorialOverlay.toFront()
         if (guide != null) {
             guideTimer += delta
             if (guideTimer > 18f) dismissGuide()
@@ -905,6 +986,7 @@ class V4TacticalHud(
         closeModal()
         toast?.remove()
         toast = null
+        tutorialOverlay.remove()
         return super.remove()
     }
 
@@ -941,7 +1023,9 @@ class V4TacticalHud(
         strip.add(modeButton).height(btnH).padRight(gap * 0.6f)
         strip.add(heatButton).height(btnH).width(btnH * 1.25f).padRight(gap * 0.6f)
         strip.add(vsmButton).height(btnH).padRight(gap * 0.6f)
-        strip.add(menuButton).height(btnH)
+        strip.add(menuButton).height(btnH).padRight(gap * 0.6f)
+        strip.add(tutorialButton).height(btnH)
+        tutorialButton.addActor(tutorialRing)
         addActor(strip)
     }
 
@@ -1058,6 +1142,38 @@ class V4TacticalHud(
         guide = box
         guideTimer = 0f
         addActor(box)
+    }
+
+    // ================================================================ tutorial
+
+    private fun openTutorialMenu() {
+        setMenu(false)
+        dismissGuide()
+        highlightTimer = 0f
+        updateTutorialHighlight(0f)
+        syncTutorialSize()
+        tutorialOverlay.toFront()
+        tutorialOverlay.openChapterMenu()
+    }
+
+    private fun highlightTutorialButton() {
+        // A skipped tutorial must not reappear on the next launch.
+        TutorialManager.markTutorialCompleted()
+        highlightTimer = TUTORIAL_HIGHLIGHT_SEC
+        updateTutorialHighlight(0f)
+    }
+
+    private fun updateTutorialHighlight(delta: Float) {
+        highlightTimer = max(0f, highlightTimer - delta)
+        val active = highlightTimer > 0f
+        tutorialRing.isVisible = active
+        tutorialRing.phase = TUTORIAL_HIGHLIGHT_SEC - highlightTimer
+        tutorialButton.setTone(if (active) TacTone.AMBER else TacTone.NEUTRAL)
+    }
+
+    /** The overlay lives on the stage, so it is sized in stage units rather than screen pixels. */
+    private fun syncTutorialSize() {
+        tutorialOverlay.resize(sw.roundToInt(), sh.roundToInt())
     }
 
     // ================================================================ interaction
@@ -1476,5 +1592,9 @@ class V4TacticalHud(
         if (clearFirst) updateSelectedTile(null, false)
         showToast("Memuat ${template.title}...")
         onTemplateSelected(template, clearFirst)
+    }
+
+    private companion object {
+        const val TUTORIAL_HIGHLIGHT_SEC = 5.0f
     }
 }
