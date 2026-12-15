@@ -60,16 +60,23 @@ class MachineEntity(val coord: GridCoord, val type: MachineType, var facing: Dir
 
     fun outputTotal(): Int = outputBuffer.values.sum()
 
+    /** Batas simpan per material sesuai resep aktif; 0 berarti material tidak diterima. */
+    internal fun inputCapacityFor(material: MaterialId): Int {
+        val required = activeRecipe?.inputs?.get(material) ?: return 0
+        return maxOf(2, required * 3)
+    }
+
     fun tryAcceptInput(material: MaterialId): Boolean {
         if (type == MachineType.INCINERATOR || type == MachineType.QC_STATION) {
             if (inputTotal() >= BUFFER_CAPACITY) return false
             inputBuffer[material] = (inputBuffer[material] ?: 0) + 1
             return true
         }
-        val recipe = activeRecipe ?: return false
-        if (!recipe.inputs.containsKey(material)) return false
+        // Tanpa resep aktif atau material di luar resep -> kapasitas 0 -> ditolak.
+        val capacity = inputCapacityFor(material)
+        if (capacity <= 0) return false
         val current = inputBuffer[material] ?: 0
-        if (current >= BUFFER_CAPACITY) return false
+        if (current >= capacity) return false
         inputBuffer[material] = current + 1
         return true
     }

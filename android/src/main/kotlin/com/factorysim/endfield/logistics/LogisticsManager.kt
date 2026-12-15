@@ -207,9 +207,94 @@ class LogisticsManager(private val grid: FactoryGrid) {
             node.blockedSec = 0f
             node.isJammed = false
         } else {
+            feedMissingInput(node, head)
             node.blockedSec += dt
             node.isJammed = node.blockedSec >= JAM_THRESHOLD_SEC
         }
+    }
+
+    /**
+     * Anti-deadlock: kepala sabuk ditolak karena jatah materialnya penuh, sementara mesin tidak bisa
+     * mulai karena material lain tertahan di belakangnya. Ambil SATU unit material yang kurang itu
+     * dari jalur pemasok. Tidak ada item yang dibuang dan batas buffer tetap dipatuhi.
+     */
+    private fun feedMissingInput(intake: LogisticsNode, head: ConveyorItem) {
+        val machine = intake.targetMachine ?: return
+        val recipe = machine.activeRecipe ?: return
+        if (machine.isCrafting) return
+        if ((machine.inputBuffer[head.material] ?: 0) < machine.inputCapacityFor(head.material)) return
+        val missing = recipe.inputs
+            .filter { (material, qty) -> (machine.inputBuffer[material] ?: 0) < qty }
+            .keys
+        if (missing.isEmpty()) return
+
+        // Telusuri ke hulu, mulai dari yang paling dekat dengan mesin.
+        val queue = ArrayDeque<LogisticsNode>()
+        val visited = HashSet<LogisticsNode>()
+        queue.add(intake)
+        visited.add(intake)
+        while (queue.isNotEmpty() && visited.size <= MAX_PULL_NODES) {
+            val node = queue.removeFirst()
+            if (node.type == MachineType.STORAGE_IN) {
+                if (pullFromSource(node, machine, missing)) return
+                continue
+            }
+
+            val onBelt = node.itemsOnBelt.indexOfFirst { it.material in missing }
+            if (onBelt >= 0 && machineInput(machine, node.itemsOnBelt[onBelt].material)) {
+                node.itemsOnBelt.removeAt(onBelt)
+                node.itemsTransferredCount++
+                return
+            }
+            val underground = node.tunnelTransit.indexOfFirst { it.item.material in missing }
+            if (underground >= 0 && machineInput(machine, node.tunnelTransit[underground].item.material)) {
+                node.tunnelTransit.removeAt(underground)
+                return
+            }
+
+            for (travel in Direction.values()) {
+                if (node.isBeltLike && travel == node.facing.opposite()) continue
+                val feeder = nodeAt(node, travel.opposite())
+                if (feeder != null) {
+                    if (travel in feeder.getOutputDirections() && findTunnelExit(feeder) == null &&
+                        visited.add(feeder)
+                    ) {
+                        queue.add(feeder)
+                    }
+                    continue
+                }
+                val producer = grid.getCellXZ(node.coord.x - travel.dx, node.coord.z - travel.dz)?.machine
+                if (producer != null && producer !== machine && producer.facing == travel &&
+                    pullFromProducer(producer, machine, missing)
+                ) {
+                    return
+                }
+            }
+            if (isTunnelExit(node)) {
+                val entrance = findPairedTunnelNode(node)
+                if (entrance != null && visited.add(entrance)) queue.add(entrance)
+            }
+        }
+    }
+
+    /** Sumber yang menempel langsung ke Merger tidak punya sabuk pemasok untuk ditelusuri. */
+    private fun pullFromSource(source: LogisticsNode, machine: MachineEntity, missing: Set<MaterialId>): Boolean {
+        if (source.sourceTimerSec < IndustrialMath.effectiveCycleTime(source.type.baseCycleSec)) return false
+        val material =
+            if (source.multiOutputMode) missing.firstOrNull { it in rawMaterials }
+            else source.selectedSourceMaterial.takeIf { it in missing }
+        if (material == null || !machineInput(machine, material)) return false
+        source.sourceTimerSec = 0f
+        source.itemsTransferredCount++
+        return true
+    }
+
+    private fun pullFromProducer(producer: MachineEntity, machine: MachineEntity, missing: Set<MaterialId>): Boolean {
+        val material = missing.firstOrNull { (producer.outputBuffer[it] ?: 0) > 0 } ?: return false
+        if (!machineInput(machine, material)) return false
+        val remaining = (producer.outputBuffer[material] ?: 0) - 1
+        if (remaining > 0) producer.outputBuffer[material] = remaining else producer.outputBuffer.remove(material)
+        return true
     }
 
     private fun moveHead(node: LogisticsNode, head: ConveyorItem): Boolean {
@@ -336,16 +421,18 @@ class LogisticsManager(private val grid: FactoryGrid) {
             idle -> BottleneckStatus.STARVED_YELLOW
             else -> BottleneckStatus.BALANCED_GREEN
         }
+        // Skala 0..100, sama dengan ProductionProcessor.
         metrics.utilizationRate =
-            if (node.isBeltLike) node.itemsOnBelt.size.toFloat() / LogisticsNode.BELT_CAPACITY
-            else if (idle || blocked) 0f else 1f
+            if (node.isBeltLike) {
+                (node.itemsOnBelt.size * 100f / LogisticsNode.BELT_CAPACITY).coerceIn(0f, 100f)
+            } else if (idle || blocked) 0f else 100f
         metrics.oeeScore = IndustrialMath.oee(
             if (blocked) 0f else 1f,
             if (metrics.actualCycleTime > 0f) {
                 IndustrialMath.performance(metrics.standardCycleTime, metrics.actualCycleTime)
             } else 0f,
             1f
-        )
+        ) * 100f
         metrics.diagnosis = IndustrialMath.diagnosisFor(metrics.status)
     }
 
@@ -359,6 +446,7 @@ class LogisticsManager(private val grid: FactoryGrid) {
         const val RATE_WINDOW_SEC = 60f
         const val MIN_RATE_SPAN_SEC = 10f
         const val NODE_WINDOW_SEC = 5f
+        const val MAX_PULL_NODES = 128
         val NON_PRODUCERS = setOf(
             MachineType.POWER_GENERATOR,
             MachineType.SOLAR_ARRAY,

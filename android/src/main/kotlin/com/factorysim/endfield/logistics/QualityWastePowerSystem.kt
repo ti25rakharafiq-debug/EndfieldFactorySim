@@ -5,6 +5,7 @@ import com.factorysim.endfield.core.Direction
 import com.factorysim.endfield.core.GameMode
 import com.factorysim.endfield.core.HistoricalSample
 import com.factorysim.endfield.core.MachineType
+import com.factorysim.endfield.core.RecipeRegistry
 import com.factorysim.endfield.core.V3RuntimeState
 import com.factorysim.endfield.core.WasteMetrics
 import com.factorysim.endfield.world.FactoryGrid
@@ -42,7 +43,8 @@ class QualityWastePowerSystem(private val grid: FactoryGrid) {
     private val sinkRateByCoord = HashMap<GridCoord, Float>()
     private val rejectDirByNode = HashMap<GridCoord, Direction>()
     private val defectBornAt = HashMap<Int, Float>()
-    private val inspectedBeltIds = HashSet<Long>()
+    /** Item yang sudah diinspeksi. Berurutan supaya yang tertua dibuang lebih dulu. */
+    private val inspectedBeltIds = LinkedHashSet<Long>()
     private val countedRejectIds = HashSet<Long>()
 
     private var goodWindow = 0
@@ -413,19 +415,29 @@ class QualityWastePowerSystem(private val grid: FactoryGrid) {
         else -> 0f
     }
 
-    private fun inspectOutputs() {
-        if (!autoInspectOutput) return
+    /**
+     * Satu-satunya tempat roll Six Sigma: tiap item hasil mesin di-roll tepat satu kali.
+     * Dipanggil juga setiap langkah simulasi agar item tidak terlewat pada kecepatan tinggi.
+     */
+    internal fun inspectOutputs() {
+        if (!autoInspectOutput || V3RuntimeState.gameMode != GameMode.HARDCORE) return
         for (m in grid.getAllMachines()) {
             if (kindOf(m.type) != Kind.PRODUCER) continue
-            val out = m.outputNode ?: continue
+            val out = m.outputNode ?: grid.getCell(m.coord.step(m.facing))?.logistics ?: continue
             if (out.itemsOnBelt.isEmpty()) continue
+            val recipes = RecipeRegistry.getRecipesFor(m.type)
             for (item in out.itemsOnBelt) {
-                if (item.progress > INSPECT_MAX_PROGRESS) continue
+                // Bahan yang sekadar lewat di depan mesin bukan hasil produksinya.
+                if (item.material.tier <= 1 || recipes.none { it.output == item.material }) continue
                 if (!inspectedBeltIds.add(item.id)) continue
                 rollSixSigmaDefect(m.coord, item.id.toInt())
             }
         }
-        if (inspectedBeltIds.size > MAX_TRACKED_IDS) inspectedBeltIds.clear()
+        val oldest = inspectedBeltIds.iterator()
+        while (inspectedBeltIds.size > MAX_TRACKED_IDS && oldest.hasNext()) {
+            oldest.next()
+            oldest.remove()
+        }
     }
 
     private fun routeDefects() {
@@ -591,7 +603,6 @@ class QualityWastePowerSystem(private val grid: FactoryGrid) {
         const val MAX_DEFECT_RATE = 0.6f
         const val WEAR_FULL_SEC = 1200f
         const val MAX_WEAR = 0.4f
-        const val INSPECT_MAX_PROGRESS = 0.5f
         const val SCRAP_MIN_PROGRESS = 0.8f
         const val SCRAP_SOLID_WASTE = 0.5f
         const val DEFECT_TTL_SEC = 180f

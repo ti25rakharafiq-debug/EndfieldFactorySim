@@ -93,13 +93,9 @@ class ProductionProcessor(private val grid: FactoryGrid) {
             starved = true
             blocked = false
         } else {
-            val inputFull = recipe.inputs.keys.any {
-                (machine.inputBuffer[it] ?: 0) >= MachineEntity.BUFFER_CAPACITY
-            }
-            val canStart = hasInputs(machine, recipe)
-            val outputBlocked = !machine.isCrafting && !hasOutputSpace(machine, recipe)
-            blocked = outputBlocked || (inputFull && (machine.isCrafting || canStart))
-            starved = !machine.isCrafting && !canStart && !blocked
+            // Merah hanya bila output penuh. Input penuh adalah kondisi normal, bukan bottleneck.
+            blocked = !machine.isCrafting && !hasOutputSpace(machine, recipe)
+            starved = !machine.isCrafting && !hasInputs(machine, recipe) && !blocked
         }
         updateMetrics(machine, dt, activeDt, produced, standard, actual, starved, blocked)
     }
@@ -127,8 +123,8 @@ class ProductionProcessor(private val grid: FactoryGrid) {
             if (machine.inputTotal() == 0) machine.craftProgressSec = 0f
         }
 
-        val blocked = machine.inputTotal() >= MachineEntity.BUFFER_CAPACITY
-        updateMetrics(machine, dt, activeDt, produced, standard, actual, false, blocked)
+        // Incinerator tidak punya output, jadi tidak pernah tertahan output.
+        updateMetrics(machine, dt, activeDt, produced, standard, actual, false, false)
     }
 
     private fun processInspection(machine: MachineEntity, dt: Float) {
@@ -166,9 +162,7 @@ class ProductionProcessor(private val grid: FactoryGrid) {
 
         pushOutput(machine)
 
-        val outputBlocked = !machine.isCrafting && machine.outputTotal() >= MachineEntity.BUFFER_CAPACITY
-        val inputFull = machine.inputTotal() >= MachineEntity.BUFFER_CAPACITY
-        val blocked = outputBlocked || (inputFull && !machine.isCrafting)
+        val blocked = !machine.isCrafting && machine.outputTotal() >= MachineEntity.BUFFER_CAPACITY
         val starved = !machine.isCrafting && machine.inputTotal() == 0 && !blocked
         updateMetrics(machine, dt, activeDt, produced, standard, actual, starved, blocked)
     }

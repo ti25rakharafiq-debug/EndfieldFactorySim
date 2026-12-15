@@ -84,9 +84,6 @@ class FactoryGameMain : ApplicationAdapter() {
     private var renderTimeSec = 0f
     private var stateTimerSec = 0f
 
-    /** Belt item ids that already went through the Six Sigma roll. */
-    private val inspectedItemIds = HashSet<Long>()
-
     private class MachineSnapshot(
         val machine: MachineEntity,
         val progress: Float,
@@ -417,8 +414,6 @@ class FactoryGameMain : ApplicationAdapter() {
         V3RuntimeState.audioSfxEnabled = sfx
         V3RuntimeState.audioBgmEnabled = bgm
         V3RuntimeState.masterVolume = volume
-
-        inspectedItemIds.clear()
     }
 
     private fun forgetTile(coord: GridCoord) {
@@ -448,7 +443,7 @@ class FactoryGameMain : ApplicationAdapter() {
             val snapshots = grid.getAllMachines().map { prepareMachine(it) }
             simulationEngine.update(slice)
             snapshots.forEach { finishMachine(it) }
-            rollNewBeltItems()
+            qualitySystem.inspectOutputs()
             remaining -= slice
             guard++
         }
@@ -534,31 +529,6 @@ class FactoryGameMain : ApplicationAdapter() {
         }
     }
 
-    private fun rollNewBeltItems() {
-        val qcOutputs = grid.getAllMachines()
-            .filter { it.type == MachineType.QC_STATION }
-            .map { it.coord.step(it.facing) }
-            .toHashSet()
-        for (node in grid.getAllLogistics()) {
-            for (item in node.itemsOnBelt) {
-                if (item.material.tier <= 1 || !inspectedItemIds.add(item.id)) continue
-                // Items leaving a QC station have already passed inspection.
-                if (node.coord in qcOutputs) continue
-                rollItem(node.coord, item.id.toInt())
-            }
-        }
-    }
-
-    private fun rollItem(coord: GridCoord, itemId: Int) {
-        val countedBefore = V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems
-        val defective = qualitySystem.rollSixSigmaDefect(coord, itemId)
-        if (defective) V3RuntimeState.defectItemIds.add(itemId)
-        // Count here only if the quality system did not already count this roll.
-        if (V3RuntimeState.totalGoodItems + V3RuntimeState.totalDefectItems == countedBefore) {
-            if (defective) V3RuntimeState.totalDefectItems++ else V3RuntimeState.totalGoodItems++
-        }
-    }
-
     /** A working QC station pulls defective items off its feeder belt and sends them to reject. */
     private fun routeDefectsAtQc() {
         for (node in grid.getAllLogistics()) {
@@ -599,8 +569,9 @@ class FactoryGameMain : ApplicationAdapter() {
         val liveIds = HashSet<Long>()
         for (node in grid.getAllLogistics()) {
             for (item in node.itemsOnBelt) liveIds.add(item.id)
+            // Item di dalam terowongan masih hidup; status cacatnya tidak boleh hilang.
+            for (transit in node.tunnelTransit) liveIds.add(transit.item.id)
         }
-        inspectedItemIds.retainAll(liveIds)
         val liveShortIds = liveIds.mapTo(HashSet<Int>()) { it.toInt() }
         V3RuntimeState.defectItemIds.retainAll(liveShortIds)
     }
